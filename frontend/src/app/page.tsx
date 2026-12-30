@@ -75,15 +75,37 @@ export default function CommitGuardWorkspace() {
     precision: 0,
     recall: 0,
   });
+  const [heroKpis, setHeroKpis] = useState<{
+    recall: string;
+    falseAlarms: string;
+    latency: string;
+    live: boolean;
+  }>({
+    recall: "—",
+    falseAlarms: "—",
+    latency: "—",
+    live: false,
+  });
   const [benchRunning, setBenchRunning] = useState(false);
   const [benchMode, setBenchMode] = useState<"tenant" | "repo">("tenant");
   const [benchError, setBenchError] = useState<string | null>(null);
 
-  // Load connected repositories for active tenant
+  // Load connected repositories + live baseline benchmark KPIs for active tenant
   useEffect(() => {
     void fetchTenantReposApi().then((list) => {
       setRepos(list);
       if (list.length > 0) setActiveRepo(list[0]);
+    });
+    void runBenchmarkApi().then(({ data }) => {
+      setHeroKpis({
+        recall: `${Math.round(data.recall)}%`,
+        falseAlarms: String(data.false_alarms_raised),
+        latency:
+          data.avg_latency_ms >= 1000
+            ? `${(data.avg_latency_ms / 1000).toFixed(1)}s`
+            : `${data.avg_latency_ms}ms`,
+        live: true,
+      });
     });
   }, []);
 
@@ -283,6 +305,15 @@ export default function CommitGuardWorkspace() {
         precision: data.precision,
         recall: data.recall,
       });
+      setHeroKpis({
+        recall: `${Math.round(data.recall)}%`,
+        falseAlarms: String(data.false_alarms_raised),
+        latency:
+          data.avg_latency_ms >= 1000
+            ? `${(data.avg_latency_ms / 1000).toFixed(1)}s`
+            : `${data.avg_latency_ms}ms`,
+        live: true,
+      });
       setBenchHasRun(true);
       setBenchRunKey((k) => k + 1);
     } catch (err) {
@@ -441,7 +472,7 @@ export default function CommitGuardWorkspace() {
             <div className="w-full grid grid-cols-3 border-t border-borderSubtle pt-4 gap-3 text-center">
               <div>
                 <div className="font-mono text-lg font-bold text-textPrimary">
-                  {brand.hero_kpis.recall}
+                  {heroKpis.recall}
                 </div>
                 <div className="text-[0.72rem] text-textMuted uppercase tracking-wider mt-0.5">
                   Recall Rate
@@ -449,7 +480,7 @@ export default function CommitGuardWorkspace() {
               </div>
               <div>
                 <div className="font-mono text-lg font-bold text-textPrimary">
-                  {brand.hero_kpis.false_alarms}
+                  {heroKpis.falseAlarms}
                 </div>
                 <div className="text-[0.72rem] text-textMuted uppercase tracking-wider mt-0.5">
                   False Alarms
@@ -457,7 +488,7 @@ export default function CommitGuardWorkspace() {
               </div>
               <div>
                 <div className="font-mono text-lg font-bold text-textPrimary">
-                  {brand.hero_kpis.latency}
+                  {heroKpis.latency}
                 </div>
                 <div className="text-[0.72rem] text-textMuted uppercase tracking-wider mt-0.5">
                   Avg Latency
