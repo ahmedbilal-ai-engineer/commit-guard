@@ -30,7 +30,7 @@ export function ConnectRepoModal({
   onRepoConnected,
   onClose,
 }: ConnectRepoModalProps) {
-  const [repoUrl, setRepoUrl] = useState("https://github.com/ahmedbilal-ai-engineer/commit-guard");
+  const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("main");
   const [token, setToken] = useState("");
   const [saving, setSaving] = useState(false);
@@ -46,6 +46,7 @@ export function ConnectRepoModal({
     setSaving(true);
     try {
       const { repo } = await connectTenantRepoApi(repoUrl, branch, token);
+      setRepoUrl("");
       setToken("");
       onRepoConnected(repo);
     } catch (err) {
