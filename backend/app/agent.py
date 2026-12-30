@@ -101,17 +101,59 @@ def _parse_llm_findings(text: str) -> list[dict[str, Any]]:
     return []
 
 
+_CACHED_GEMINI_MODEL: str | None = None
+
+
+def _discover_gemini_flash_model(api_key: str) -> str | None:
+    """Dynamically discovers an active Gemini Flash model supporting generateContent."""
+    global _CACHED_GEMINI_MODEL
+    if _CACHED_GEMINI_MODEL:
+        return _CACHED_GEMINI_MODEL
+    try:
+        resp = httpx.get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            params={"key": api_key},
+            timeout=10.0,
+        )
+        if resp.status_code != 200:
+            return None
+        models = resp.json().get("models", [])
+        flash_names: list[str] = []
+        any_gemini: list[str] = []
+        for item in models:
+            name = str(item.get("name", "")).removeprefix("models/")
+            methods = item.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods or "gemini" not in name:
+                continue
+            if "flash" in name and "lite" not in name and "tts" not in name and "image" not in name:
+                flash_names.append(name)
+            elif "flash" in name:
+                any_gemini.append(name)
+        chosen = (sorted(flash_names, reverse=True) or sorted(any_gemini, reverse=True) or [None])[0]
+        if chosen:
+            _CACHED_GEMINI_MODEL = chosen
+        return chosen
+    except Exception:
+        return None
+
+
 def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str, Any]] | None, str | None]:
     """Call Gemini or OpenAI REST API for structured JSON findings when MOCK_LLM=false.
     Surfaces exact HTTP status codes and error bodies instead of silently swallowing failures."""
+    global _CACHED_GEMINI_MODEL
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
     openai_key = os.getenv("OPENAI_API_KEY", "").strip().strip('"').strip("'")
-    model = os.getenv("LLM_MODEL", "gemini-2.5-flash").strip()
+    model = os.getenv("LLM_MODEL", "gemini-3.8-flash").strip()
 
     if gemini_key:
-        candidates = [model] + [m for m in ("gemini-2.5-flash", "gemini-2.0-flash") if m != model]
+        seed = [m for m in (_CACHED_GEMINI_MODEL, model, "gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash-latest") if m]
+        candidates: list[str] = list(dict.fromkeys(seed))
         last_err = "Unknown Gemini error"
-        for m in candidates:
+        discovered_tried = False
+        idx = 0
+        while idx < len(candidates):
+            m = candidates[idx]
+            idx += 1
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
             payload = {
                 "contents": [{"parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}],
@@ -124,9 +166,15 @@ def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str,
                 resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=25.0)
                 if resp.status_code in (404, 503):
                     last_err = f"Gemini ({m}) HTTP {resp.status_code}: {resp.text[:240]}"
+                    if idx == len(candidates) and not discovered_tried:
+                        discovered_tried = True
+                        discovered = _discover_gemini_flash_model(gemini_key)
+                        if discovered and discovered not in candidates:
+                            candidates.append(discovered)
                     continue
                 if resp.status_code >= 400:
                     return None, f"Gemini ({m}) HTTP {resp.status_code}: {resp.text[:300]}"
+                _CACHED_GEMINI_MODEL = m
                 body = resp.json()
                 text = body["candidates"][0]["content"]["parts"][0]["text"]
                 return _parse_llm_findings(text), None
