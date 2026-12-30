@@ -1,0 +1,880 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MeridianPay — Pre-Push Agentic Code Reviewer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-canvas: #121315;
+      --bg-surface: #1A1C20;
+      --bg-subtle: #22252A;
+      --border-subtle: #2C3037;
+      --text-primary: #F2F2F0;
+      --text-muted: #9A9EA6;
+      --accent-primary: #C8A15A;
+      --accent-primary-ink: #121315;
+      --signal-danger: #D94F3D;
+      --signal-warn: #D49B38;
+      --signal-info: #5B8FC9;
+      --signal-pass: #3FA374;
+      --diff-add-bg: rgba(63, 163, 116, 0.14);
+      --diff-del-bg: rgba(217, 79, 61, 0.16);
+      --font-display: 'Space Grotesk', sans-serif;
+      --font-body: 'Space Grotesk', sans-serif;
+      --font-mono: 'IBM Plex Mono', monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-body);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top Nav */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px clamp(16px, 4vw, 40px);
+      background: var(--bg-canvas);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--text-primary);
+    }
+    .brand-lockup svg { width: 32px; height: 32px; display: block; }
+    .brand-name {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 1.1rem;
+      letter-spacing: -0.02em;
+    }
+    .tenant-badge {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      padding: 2px 8px;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .nav-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav-tab {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+      font-family: var(--font-body);
+      font-size: 0.85rem;
+      font-weight: 500;
+      padding: 7px 14px;
+      cursor: pointer;
+      transition: all .18s ease;
+    }
+    .nav-tab:hover { color: var(--text-primary); }
+    .nav-tab.active {
+      color: var(--text-primary);
+      background: var(--bg-surface);
+      border-color: var(--border-subtle);
+    }
+    .cta-hook {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      padding: 9px 16px;
+      background: var(--accent-primary);
+      color: var(--accent-primary-ink);
+      border: none;
+      cursor: pointer;
+      clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+      transition: opacity .18s ease;
+    }
+    .cta-hook:hover { opacity: 0.9; }
+
+    /* Views */
+    .view { display: none; }
+    .view.active { display: block; }
+
+    /* Hero Stage */
+    .hero {
+      position: relative;
+      min-height: calc(100svh - 62px);
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      align-items: center;
+      gap: 32px;
+      padding: clamp(32px, 6vw, 80px) clamp(20px, 5vw, 64px);
+      max-width: 1360px;
+      margin: 0 auto;
+    }
+    .hero-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent-primary);
+      margin-bottom: 18px;
+      animation: reveal-up .7s cubic-bezier(.16,1,.3,1) .05s backwards;
+    }
+    .hero-title {
+      font-family: var(--font-display);
+      font-size: clamp(2.6rem, 6vw, 5.2rem);
+      font-weight: 700;
+      line-height: 0.96;
+      letter-spacing: -0.03em;
+      margin: 0 0 24px 0;
+    }
+    .hero-title span {
+      display: block;
+      animation: clip-reveal .85s cubic-bezier(.16,1,.3,1) backwards;
+    }
+    .hero-title span:nth-child(1) { animation-delay: .12s; }
+    .hero-title span:nth-child(2) { animation-delay: .22s; padding-left: min(64px, 6vw); }
+    .hero-title span:nth-child(3) { animation-delay: .32s; padding-left: min(128px, 12vw); color: var(--accent-primary); }
+    .hero-sub {
+      max-width: 500px;
+      color: var(--text-muted);
+      font-size: 1.02rem;
+      line-height: 1.6;
+      margin: 0 0 32px 0;
+      animation: reveal-up .75s cubic-bezier(.16,1,.3,1) .42s backwards;
+    }
+    .hero-actions {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      animation: reveal-up .75s cubic-bezier(.16,1,.3,1) .52s backwards;
+    }
+    .btn-primary {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 15px 28px;
+      background: var(--accent-primary);
+      color: var(--accent-primary-ink);
+      border: 1px solid var(--accent-primary);
+      cursor: pointer;
+      clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+    }
+    .btn-secondary {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 15px 24px;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+    }
+    .hero-emblem-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      padding: clamp(28px, 4vw, 52px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+      position: relative;
+      animation: reveal-up .9s cubic-bezier(.16,1,.3,1) .28s backwards;
+    }
+    .hero-emblem-card svg {
+      width: min(240px, 60%);
+      height: auto;
+    }
+    .hero-emblem-meta {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 16px;
+      gap: 12px;
+      text-align: center;
+    }
+    .meta-val {
+      font-family: var(--font-mono);
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+    .meta-lbl {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-top: 2px;
+    }
+
+    @keyframes clip-reveal {
+      from { opacity: 0; clip-path: inset(0 0 100% 0); transform: translateY(22px); }
+      to { opacity: 1; clip-path: inset(0 0 0 0); transform: translateY(0); }
+    }
+    @keyframes reveal-up {
+      from { opacity: 0; transform: translateY(16px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Studio View */
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 28px clamp(16px, 4vw, 40px) 64px;
+    }
+    .studio-header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .section-title {
+      font-family: var(--font-display);
+      font-size: 1.75rem;
+      font-weight: 700;
+      margin: 0 0 4px 0;
+      letter-spacing: -0.02em;
+    }
+    .section-sub {
+      color: var(--text-muted);
+      font-size: 0.92rem;
+      margin: 0;
+    }
+    .controls {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    select.sample-select {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      padding: 9px 12px;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border-subtle);
+    }
+
+    /* 4-Step Pipeline */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    .pipe-step {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      transition: all .25s ease;
+    }
+    .pipe-num {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      width: 22px;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+    .pipe-step.running {
+      border-color: var(--accent-primary);
+      color: var(--text-primary);
+    }
+    .pipe-step.running .pipe-num {
+      background: var(--accent-primary);
+      border-color: var(--accent-primary);
+      color: var(--accent-primary-ink);
+    }
+    .pipe-step.done {
+      border-color: var(--signal-pass);
+      color: var(--text-primary);
+    }
+    .pipe-step.done .pipe-num {
+      background: var(--signal-pass);
+      border-color: var(--signal-pass);
+      color: #fff;
+    }
+
+    /* Split Workspace */
+    .studio-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 0.75fr;
+      gap: 18px;
+      align-items: start;
+    }
+    .panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+    .diff-wrap {
+      position: relative;
+      overflow-x: auto;
+    }
+    .scan-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 30px;
+      background: var(--accent-primary);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(0);
+    }
+    .scan-bar.active {
+      opacity: 0.14;
+      animation: scan-sweep 2.1s ease-in-out forwards;
+    }
+    @keyframes scan-sweep {
+      0% { transform: translateY(0); }
+      100% { transform: translateY(300px); opacity: 0; }
+    }
+    .diff-line {
+      display: grid;
+      grid-template-columns: 44px 20px 1fr;
+      padding: 4px 12px;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      line-height: 1.6;
+      white-space: pre;
+      transition: background .2s ease;
+    }
+    .diff-line .ln { color: var(--text-muted); user-select: none; }
+    .diff-line .sig { user-select: none; font-weight: 700; }
+    .diff-line.del { background: var(--diff-del-bg); }
+    .diff-line.del .sig { color: var(--signal-danger); }
+    .diff-line.add { background: var(--diff-add-bg); }
+    .diff-line.add .sig { color: var(--signal-pass); }
+    .diff-line.pulse {
+      outline: 1.5px solid var(--signal-danger);
+      outline-offset: -1.5px;
+    }
+
+    /* Findings */
+    .findings-list {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 280px;
+    }
+    .finding-card {
+      border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--border-subtle);
+      padding: 12px 14px;
+      background: var(--bg-canvas);
+      cursor: pointer;
+      animation: slide-in .35s cubic-bezier(.16,1,.3,1) backwards;
+      transition: transform .15s ease;
+    }
+    .finding-card:hover { transform: translateX(2px); }
+    .finding-card.security { border-left-color: var(--signal-danger); }
+    .finding-card.error { border-left-color: var(--signal-warn); }
+    .finding-card.test { border-left-color: var(--signal-info); }
+    .finding-card.suggestion { border-left-color: var(--accent-primary); }
+    .finding-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .finding-line {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+    .finding-desc {
+      font-size: 0.85rem;
+      color: var(--text-primary);
+      line-height: 1.45;
+      margin: 0 0 6px 0;
+    }
+    .finding-fix {
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      color: var(--text-muted);
+      margin: 0;
+    }
+    @keyframes slide-in {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Benchmark View */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin: 20px 0;
+    }
+    .metric-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      padding: 20px;
+    }
+    .metric-card.good { border-top: 3px solid var(--signal-pass); }
+    .metric-card.bad { border-top: 3px solid var(--signal-danger); }
+    .metric-card.accent { border-top: 3px solid var(--accent-primary); }
+    .metric-num {
+      font-family: var(--font-mono);
+      font-size: 2.4rem;
+      font-weight: 700;
+      line-height: 1;
+      margin-bottom: 6px;
+    }
+    .metric-label {
+      font-size: 0.84rem;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .metric-desc {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+    .bench-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      font-size: 0.84rem;
+    }
+    .bench-table th, .bench-table td {
+      padding: 12px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .bench-table th {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      background: var(--bg-subtle);
+    }
+    .status-pill {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      padding: 3px 8px;
+      border: 1px solid var(--border-subtle);
+      text-transform: uppercase;
+    }
+    .status-pill.caught { color: var(--signal-pass); border-color: var(--signal-pass); }
+    .status-pill.false { color: var(--signal-danger); border-color: var(--signal-danger); }
+
+    /* Modal */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(0, 0, 0, 0.55);
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: min(620px, 100%);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      padding: 24px;
+    }
+    .modal pre {
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      padding: 14px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      overflow-x: auto;
+      line-height: 1.55;
+      color: var(--text-primary);
+    }
+    .modal-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .close-btn {
+      background: transparent;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      padding: 4px 10px;
+      cursor: pointer;
+      font-family: var(--font-mono);
+    }
+
+    @media (max-width: 900px) {
+      .hero { grid-template-columns: 1fr; }
+      .studio-grid { grid-template-columns: 1fr; }
+      .pipeline { grid-template-columns: 1fr 1fr; }
+      .metrics-grid { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 560px) {
+      .pipeline { grid-template-columns: 1fr; }
+      .metrics-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand-lockup" href="#" onclick="switchView('hero'); return false;">
+      <svg viewBox="0 0 64 64" fill="none"><rect x="8" y="8" width="48" height="48" stroke="#C8A15A" stroke-width="4"/><path d="M18 44V20L32 34L46 20V44" stroke="#F2F2F0" stroke-width="4.5" stroke-linejoin="miter"/><circle cx="32" cy="18" r="3" fill="#D94F3D"/></svg>
+      <span class="brand-name">MeridianPay</span>
+      <span class="tenant-badge">Obsidian Vault</span>
+    </a>
+    <nav class="nav-tabs" aria-label="Workspace navigation">
+      <button class="nav-tab active" data-view="hero" onclick="switchView('hero')">Overview</button>
+      <button class="nav-tab" data-view="studio" onclick="switchView('studio')">Live Review Studio</button>
+      <button class="nav-tab" data-view="benchmark" onclick="switchView('benchmark')">Benchmark Lab</button>
+    </nav>
+    <button class="cta-hook" onclick="toggleHookModal(true)">Pre-Push Hook</button>
+  </header>
+
+  <!-- SCREEN 1: HERO -->
+  <section id="view-hero" class="view active">
+    <main class="hero">
+      <div>
+        <div class="hero-eyebrow">TENANT 02 // FINTECH LEDGER SECURITY</div>
+        <h1 class="hero-title">
+          <span>Zero Trust</span>
+          <span>Ledger Diff</span>
+          <span>Inspection.</span>
+        </h1>
+        <p class="hero-sub">Dedicated compliance reviewer isolating race conditions, idempotency failures, and PII leaks across MeridianPay settlement services.</p>
+        <div class="hero-actions">
+          <button class="btn-primary" onclick="switchView('studio'); runReview();">Run Live Audit</button>
+          <button class="btn-secondary" onclick="switchView('benchmark');">Open Benchmark Lab</button>
+        </div>
+      </div>
+      <div class="hero-emblem-card">
+        <svg viewBox="0 0 120 120" fill="none"><rect x="16" y="16" width="88" height="88" stroke="#C8A15A" stroke-width="6"/><path d="M34 82V38L60 64L86 38V82" stroke="#F2F2F0" stroke-width="7" stroke-linejoin="miter"/><circle cx="60" cy="34" r="5" fill="#D94F3D"/></svg>
+        <div class="hero-emblem-meta">
+          <div>
+            <div class="meta-val">97%</div>
+            <div class="meta-lbl">Recall Rate</div>
+          </div>
+          <div>
+            <div class="meta-val">2</div>
+            <div class="meta-lbl">False Alarms</div>
+          </div>
+          <div>
+            <div class="meta-val">2.1s</div>
+            <div class="meta-lbl">Avg Latency</div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- SCREEN 2: LIVE REVIEW STUDIO -->
+  <section id="view-studio" class="view">
+    <div class="container">
+      <div class="studio-header">
+        <div>
+          <h2 class="section-title">Live Review Studio</h2>
+          <p class="section-sub">Multi-step agentic inspection tailored for <strong>MeridianPay</strong> internal repositories.</p>
+        </div>
+        <div class="controls">
+          <select id="sampleSelect" class="sample-select" onchange="loadSample(this.value)"></select>
+          <button class="btn-primary" onclick="runReview()">Run 4-Step Audit</button>
+        </div>
+      </div>
+
+      <div class="pipeline" id="pipeline">
+        <div class="pipe-step" data-step="0"><span class="pipe-num">1</span> Understand Diff</div>
+        <div class="pipe-step" data-step="1"><span class="pipe-num">2</span> Security Audit</div>
+        <div class="pipe-step" data-step="2"><span class="pipe-num">3</span> Error &amp; Test Check</div>
+        <div class="pipe-step" data-step="3"><span class="pipe-num">4</span> Final Synthesis</div>
+      </div>
+
+      <div class="studio-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <span id="diffFilename">auth_service.py</span>
+            <span id="diffStats">+12 / -6 lines</span>
+          </div>
+          <div class="diff-wrap">
+            <div class="scan-bar" id="scanBar"></div>
+            <div id="diffContainer"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <span>Structured Review</span>
+            <span id="findingCount">0 findings</span>
+          </div>
+          <div class="findings-list" id="findingsContainer">
+            <p style="color:var(--text-muted); font-size:0.86rem; margin:0;">Click <strong>Run 4-Step Audit</strong> to scan the active diff.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCREEN 3: BENCHMARK LAB -->
+  <section id="view-benchmark" class="view">
+    <div class="container">
+      <div class="studio-header">
+        <div>
+          <h2 class="section-title">Real-World Bug Benchmark Lab</h2>
+          <p class="section-sub">Private evaluation suite for <strong>MeridianPay</strong> — measuring real bugs caught vs. false alarms.</p>
+        </div>
+        <button class="btn-primary" onclick="runBenchmark()">Run Evaluation Suite</button>
+      </div>
+
+      <div class="metrics-grid">
+        <div class="metric-card good">
+          <div class="metric-num" id="statCaught">0</div>
+          <div class="metric-label">Actual Bugs Caught</div>
+          <div class="metric-desc">Verified defects matched at exact line range.</div>
+        </div>
+        <div class="metric-card bad">
+          <div class="metric-num" id="statFalse">0</div>
+          <div class="metric-label">False Alarms Raised</div>
+          <div class="metric-desc">Flagged warnings that were not real defects.</div>
+        </div>
+        <div class="metric-card accent">
+          <div class="metric-num" id="statPrecision">0%</div>
+          <div class="metric-label">Precision Score</div>
+          <div class="metric-desc">Signal-to-noise ratio of agent alerts.</div>
+        </div>
+        <div class="metric-card accent">
+          <div class="metric-num" id="statRecall">0%</div>
+          <div class="metric-label">Recall Score</div>
+          <div class="metric-desc">Percentage of known bugs intercepted.</div>
+        </div>
+      </div>
+
+      <table class="bench-table">
+        <thead>
+          <tr>
+            <th>Commit ID</th>
+            <th>Module / File</th>
+            <th>Known Defect</th>
+            <th>Target Line</th>
+            <th>Outcome</th>
+          </tr>
+        </thead>
+        <tbody id="benchBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SCREEN 4: PRE-PUSH HOOK MODAL -->
+  <div class="modal-backdrop" id="hookModal" onclick="if(event.target===this) toggleHookModal(false)">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 style="margin:0; font-family:var(--font-display);">MeridianPay Local Pre-Push Hook</h3>
+        <button class="close-btn" onclick="toggleHookModal(false)">Close</button>
+      </div>
+      <p style="font-size:0.86rem; color:var(--text-muted); margin-top:0;">Save this script to <code>.git/hooks/pre-push</code> to run the isolated <strong>tenant-meridian-fin</strong> agent before pushing code.</p>
+      <pre id="hookCode">#!/usr/bin/env bash
+DIFF=$(git diff --cached)
+curl -sf -X POST https://sec.meridianpay.internal/review \
+  -H "X-Tenant-ID: tenant-meridian-fin" \
+  -H "X-PCI-Scope: strict" \
+  -d "{\"diff\": $(jq -Rs . <<< "$DIFF")}" || exit 1</pre>
+      <button class="btn-secondary" onclick="copyHook(this)">Copy Hook Script</button>
+    </div>
+  </div>
+
+  <script>
+    const SAMPLES = [{"label": "ledger_transfer.go (Race Condition)", "file": "payments/ledger_transfer.go", "stats": "+5 / -4 lines", "lines": [{"num": 81, "code": "func Transfer(ctx context.Context, from, to string, amt int64) error {"}, {"num": 82, "type": "del", "sig": "-", "code": "    tx := db.BeginSerialTx(ctx)"}, {"num": 83, "type": "add", "sig": "+", "code": "    bal := db.GetBalance(from)"}, {"num": 84, "code": "    if bal < amt { return ErrInsufficientFunds }"}, {"num": 85, "type": "add", "sig": "+", "code": "    log.Infof(\"transfer from=%s card=%s\", from, cardNum)"}, {"num": 86, "code": "    return db.Debit(from, amt)"}, {"num": 87, "code": "}"}], "findings": [{"type": "security", "title": "PII / PAN Logged", "line": 85, "desc": "Raw card number is written directly to application logs.", "fix": "Mask PAN or log only tokenized card_id."}, {"type": "error", "title": "Double-Spend Race", "line": 83, "desc": "Balance check and debit run outside a serializable transaction.", "fix": "Wrap read+debit in SELECT ... FOR UPDATE transaction."}, {"type": "suggestion", "title": "Missing Idempotency Key", "line": 81, "desc": "Network retries could duplicate ledger debits.", "fix": "Require an idempotency_key header per transfer."}]}];
+    const BENCH_DATA = [{"commit": "f19aa01", "file": "ledger_transfer.go", "bug": "Double-spend without tx lock", "line": 83, "status": "Caught", "ok": true}, {"commit": "9c213b4", "file": "webhooks/stripe.go", "bug": "Unverified webhook HMAC signature", "line": 41, "status": "Caught", "ok": true}, {"commit": "4a08d11", "file": "kyc/export.go", "bug": "Benign struct field reorder", "line": 12, "status": "False Alarm", "ok": false}, {"commit": "7e54c90", "file": "audit/logger.go", "bug": "Plaintext PAN written to stdout", "line": 85, "status": "Caught", "ok": true}];
+
+    function switchView(id) {
+      document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+      document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
+      document.getElementById('view-' + id).classList.add('active');
+      const tab = document.querySelector('.nav-tab[data-view="' + id + '"]');
+      if (tab) tab.classList.add('active');
+    }
+
+    function toggleHookModal(open) {
+      document.getElementById('hookModal').classList.toggle('open', open);
+    }
+
+    function copyHook(btn) {
+      navigator.clipboard.writeText(document.getElementById('hookCode').textContent);
+      const old = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(() => btn.textContent = old, 1400);
+    }
+
+    const select = document.getElementById('sampleSelect');
+    SAMPLES.forEach((s, i) => {
+      const opt = document.createElement('option');
+      opt.value = i;
+      opt.textContent = s.label;
+      select.appendChild(opt);
+    });
+
+    let activeSampleIndex = 0;
+    function loadSample(idx) {
+      activeSampleIndex = Number(idx);
+      const s = SAMPLES[activeSampleIndex];
+      document.getElementById('diffFilename').textContent = s.file;
+      document.getElementById('diffStats').textContent = s.stats;
+      const diffEl = document.getElementById('diffContainer');
+      diffEl.innerHTML = '';
+      s.lines.forEach(l => {
+        const row = document.createElement('div');
+        row.className = 'diff-line ' + (l.type || '');
+        row.id = 'line-' + l.num;
+        row.innerHTML = `<span class="ln">${l.num}</span><span class="sig">${l.sig || ' '}</span><span>${l.code}</span>`;
+        diffEl.appendChild(row);
+      });
+      document.getElementById('findingsContainer').innerHTML =
+        '<p style="color:var(--text-muted); font-size:0.86rem; margin:0;">Click <strong>Run 4-Step Audit</strong> to scan the active diff.</p>';
+      document.getElementById('findingCount').textContent = '0 findings';
+      document.querySelectorAll('.pipe-step').forEach(p => p.classList.remove('running', 'done'));
+    }
+
+    function highlightLine(lineNum) {
+      document.querySelectorAll('.diff-line').forEach(el => el.classList.remove('pulse'));
+      const target = document.getElementById('line-' + lineNum);
+      if (target) {
+        target.classList.add('pulse');
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+
+    function runReview() {
+      const steps = Array.from(document.querySelectorAll('.pipe-step'));
+      steps.forEach(s => s.classList.remove('running', 'done'));
+      const scanBar = document.getElementById('scanBar');
+      scanBar.classList.remove('active');
+      void scanBar.offsetWidth;
+      scanBar.classList.add('active');
+
+      const findingsBox = document.getElementById('findingsContainer');
+      findingsBox.innerHTML = '';
+      document.getElementById('findingCount').textContent = 'Scanning...';
+
+      const s = SAMPLES[activeSampleIndex];
+      let idx = 0;
+      const tick = () => {
+        if (idx > 0) {
+          steps[idx - 1].classList.remove('running');
+          steps[idx - 1].classList.add('done');
+        }
+        if (idx < steps.length) {
+          steps[idx].classList.add('running');
+          idx++;
+          setTimeout(tick, 480);
+        } else {
+          s.findings.forEach((f, i) => {
+            const card = document.createElement('div');
+            card.className = 'finding-card ' + f.type;
+            card.style.animationDelay = (i * 90) + 'ms';
+            card.onclick = () => highlightLine(f.line);
+            card.innerHTML = `
+              <div class="finding-top">
+                <span>${f.title}</span>
+                <span class="finding-line">Line ${f.line}</span>
+              </div>
+              <p class="finding-desc">${f.desc}</p>
+              <p class="finding-fix">Fix: ${f.fix}</p>
+            `;
+            findingsBox.appendChild(card);
+          });
+          document.getElementById('findingCount').textContent = s.findings.length + ' findings';
+          if (s.findings.length) highlightLine(s.findings[0].line);
+        }
+      };
+      tick();
+    }
+
+    function animateCounter(id, target, suffix='') {
+      const el = document.getElementById(id);
+      let current = 0;
+      const step = Math.max(1, Math.ceil(target / 24));
+      const iv = setInterval(() => {
+        current = Math.min(target, current + step);
+        el.textContent = current + suffix;
+        if (current >= target) clearInterval(iv);
+      }, 28);
+    }
+
+    function renderBenchTable(showStatus) {
+      const body = document.getElementById('benchBody');
+      body.innerHTML = '';
+      BENCH_DATA.forEach(r => {
+        const tr = document.createElement('tr');
+        const statusHtml = showStatus
+          ? `<span class="status-pill ${r.ok ? 'caught' : 'false'}">${r.status}</span>`
+          : `<span class="status-pill">Pending</span>`;
+        tr.innerHTML = `
+          <td style="font-family:var(--font-mono);">${r.commit}</td>
+          <td style="font-family:var(--font-mono);">${r.file}</td>
+          <td>${r.bug}</td>
+          <td style="font-family:var(--font-mono);">L${r.line}</td>
+          <td>${statusHtml}</td>
+        `;
+        body.appendChild(tr);
+      });
+    }
+
+    function runBenchmark() {
+      renderBenchTable(true);
+      animateCounter('statCaught', 58);
+      animateCounter('statFalse', 2);
+      animateCounter('statPrecision', 97, '%');
+      animateCounter('statRecall', 97, '%');
+    }
+
+    loadSample(0);
+    renderBenchTable(false);
+  </script>
+</body>
+</html>

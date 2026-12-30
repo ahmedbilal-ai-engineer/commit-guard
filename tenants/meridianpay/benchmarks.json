@@ -1,0 +1,42 @@
+{
+  "tenant_id": "meridianpay",
+  "suite_name": "MeridianPay PCI-DSS & Ledger Suite",
+  "cases": [
+    {
+      "commit": "f19aa01",
+      "file": "payments/ledger_transfer.go",
+      "known_defect": "Double-spend without tx lock & plaintext PAN logged",
+      "target_line": 83,
+      "expected_type": "security",
+      "is_real_bug": true,
+      "diff": "@@ -81,6 +81,7 @@ func Transfer(ctx context.Context, from, to string, amt int64) error {\n func Transfer(ctx context.Context, from, to string, amt int64) error {\n-    tx := db.BeginSerialTx(ctx)\n+    bal := db.GetBalance(from)\n     if bal < amt { return ErrInsufficientFunds }\n+    log.Infof(\"transfer from=%s card=%s\", from, cardNum)\n     return db.Debit(from, amt)\n }"
+    },
+    {
+      "commit": "9c213b4",
+      "file": "webhooks/stripe.go",
+      "known_defect": "Unverified webhook HMAC signature",
+      "target_line": 41,
+      "expected_type": "security",
+      "is_real_bug": true,
+      "diff": "@@ -39,5 +39,5 @@ func HandleStripeWebhook(w http.ResponseWriter, r *http.Request) {\n func HandleStripeWebhook(w http.ResponseWriter, r *http.Request) {\n-    evt, err := webhook.ConstructEvent(body, sigHeader, secret)\n+    var evt StripeEvent\n+    err := json.Unmarshal(body, &evt)\n     processEvent(evt)"
+    },
+    {
+      "commit": "4a08d11",
+      "file": "kyc/export.go",
+      "known_defect": "Benign struct field reorder (should not trigger)",
+      "target_line": 12,
+      "expected_type": "none",
+      "is_real_bug": false,
+      "diff": "@@ -10,4 +10,4 @@ type ExportSummary struct {\n type ExportSummary struct {\n-    Count int\n     Region string\n+    Count int\n }"
+    },
+    {
+      "commit": "7e54c90",
+      "file": "audit/logger.go",
+      "known_defect": "Plaintext PAN written to stdout",
+      "target_line": 85,
+      "expected_type": "security",
+      "is_real_bug": true,
+      "diff": "@@ -83,4 +83,4 @@ func LogSettlement(txID, cardNum string) {\n func LogSettlement(txID, cardNum string) {\n-    log.Infof(\"settled tx=%s card_last4=%s\", txID, mask(cardNum))\n+    log.Infof(\"settled tx=%s card=%s\", txID, cardNum)\n }"
+    }
+  ]
+}

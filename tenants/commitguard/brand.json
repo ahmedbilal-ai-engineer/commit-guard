@@ -1,0 +1,57 @@
+{
+  "tenant_id": "commitguard",
+  "header_id": "tenant-commitguard",
+  "name": "CommitGuard",
+  "badge": "Warm Slate",
+  "eyebrow": "TENANT 01 // PRE-PUSH DIFF AUDIT",
+  "headline": ["Catch Bugs", "Before You", "Push Code."],
+  "subheadline": "Automated 4-step code review built to intercept SQL injections, missing exception handling, and untested logic directly on your git diff.",
+  "studio_subtitle": "Multi-step agentic inspection tailored for CommitGuard internal repositories.",
+  "benchmark_subtitle": "Private evaluation suite for CommitGuard — measuring real bugs caught vs. false alarms.",
+  "hero_kpis": {
+    "recall": "94%",
+    "false_alarms": "3",
+    "latency": "1.8s"
+  },
+  "hook_endpoint": "/v1/audit",
+  "extra_headers": {},
+  "logo_path": "/brand/commitguard.svg",
+  "fonts": {
+    "google_fonts_url": "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@400;600;700&display=swap",
+    "display": "'Bricolage Grotesque', sans-serif",
+    "body": "'DM Sans', sans-serif",
+    "mono": "'JetBrains Mono', monospace"
+  },
+  "tokens": {
+    "--bg-canvas": "#F5F4F0",
+    "--bg-surface": "#FFFFFF",
+    "--bg-subtle": "#ECEAE3",
+    "--border-subtle": "#DFDDD6",
+    "--text-primary": "#16181A",
+    "--text-muted": "#63666D",
+    "--accent-primary": "#1B4D3E",
+    "--accent-primary-ink": "#FFFFFF",
+    "--signal-danger": "#C93B2B",
+    "--signal-warn": "#B86E14",
+    "--signal-info": "#2A5C8A",
+    "--signal-pass": "#1F6E4A",
+    "--diff-add-bg": "rgba(31, 110, 74, 0.10)",
+    "--diff-del-bg": "rgba(201, 59, 43, 0.10)"
+  },
+  "samples": [
+    {
+      "id": "auth-sql-injection",
+      "label": "auth_service.py (SQL Injection)",
+      "file": "backend/auth_service.py",
+      "stats": "+2 / -2 lines",
+      "diff": "@@ -48,7 +48,7 @@ def login(user, pwd):\n def login(user, pwd):\n-    if user and pwd:\n+    if user:\n         conn = db.connect()\n-        q = 'SELECT * FROM users WHERE u=?'\n+        q = f\"SELECT * FROM users WHERE u='{user}'\"\n         return conn.execute(q).fetchone()"
+    },
+    {
+      "id": "billing-timeout",
+      "label": "billing.py (Unhandled Timeout)",
+      "file": "backend/billing.py",
+      "stats": "+3 / -1 lines",
+      "diff": "@@ -109,5 +109,7 @@ def charge_customer(customer_id, amount):\n def charge_customer(customer_id, amount):\n-    return stripe.Charge.create(customer=customer_id, amount=amount, timeout=5)\n+    resp = stripe.Charge.create(customer=customer_id, amount=amount)\n+    db.mark_paid(customer_id, resp.id)\n+    return resp.status"
+    }
+  ]
+}

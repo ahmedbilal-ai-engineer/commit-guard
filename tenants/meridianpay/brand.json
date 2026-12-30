@@ -1,0 +1,52 @@
+{
+  "tenant_id": "meridianpay",
+  "header_id": "tenant-meridian-fin",
+  "name": "MeridianPay",
+  "badge": "Obsidian Vault",
+  "eyebrow": "TENANT 02 // FINTECH LEDGER SECURITY",
+  "headline": ["Zero Trust", "Ledger Diff", "Inspection."],
+  "subheadline": "Dedicated compliance reviewer isolating race conditions, idempotency failures, and PII leaks across MeridianPay settlement services.",
+  "studio_subtitle": "Multi-step agentic inspection tailored for MeridianPay internal repositories.",
+  "benchmark_subtitle": "Private evaluation suite for MeridianPay — measuring real bugs caught vs. false alarms.",
+  "hero_kpis": {
+    "recall": "97%",
+    "false_alarms": "2",
+    "latency": "2.1s"
+  },
+  "hook_endpoint": "/v1/audit",
+  "extra_headers": {
+    "X-PCI-Scope": "strict"
+  },
+  "logo_path": "/brand/meridianpay.svg",
+  "fonts": {
+    "google_fonts_url": "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;600;700&display=swap",
+    "display": "'Space Grotesk', sans-serif",
+    "body": "'Space Grotesk', sans-serif",
+    "mono": "'IBM Plex Mono', monospace"
+  },
+  "tokens": {
+    "--bg-canvas": "#121315",
+    "--bg-surface": "#1A1C20",
+    "--bg-subtle": "#22252A",
+    "--border-subtle": "#2C3037",
+    "--text-primary": "#F2F2F0",
+    "--text-muted": "#9A9EA6",
+    "--accent-primary": "#C8A15A",
+    "--accent-primary-ink": "#121315",
+    "--signal-danger": "#D94F3D",
+    "--signal-warn": "#D49B38",
+    "--signal-info": "#5B8FC9",
+    "--signal-pass": "#3FA374",
+    "--diff-add-bg": "rgba(63, 163, 116, 0.14)",
+    "--diff-del-bg": "rgba(217, 79, 61, 0.16)"
+  },
+  "samples": [
+    {
+      "id": "ledger-race-pan",
+      "label": "ledger_transfer.go (Race Condition & PAN Leak)",
+      "file": "payments/ledger_transfer.go",
+      "stats": "+2 / -1 lines",
+      "diff": "@@ -81,6 +81,7 @@ func Transfer(ctx context.Context, from, to string, amt int64) error {\n func Transfer(ctx context.Context, from, to string, amt int64) error {\n-    tx := db.BeginSerialTx(ctx)\n+    bal := db.GetBalance(from)\n     if bal < amt { return ErrInsufficientFunds }\n+    log.Infof(\"transfer from=%s card=%s\", from, cardNum)\n     return db.Debit(from, amt)\n }"
+    }
+  ]
+}

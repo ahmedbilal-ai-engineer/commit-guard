@@ -1,0 +1,42 @@
+{
+  "tenant_id": "kestrelbio",
+  "suite_name": "KestrelBio HIPAA & Genomic Suite",
+  "cases": [
+    {
+      "commit": "e104ab2",
+      "file": "pipelines/fhir_ingest.py",
+      "known_defect": "Skipped anonymize() on PHI & unchecked S3 upload",
+      "target_line": 21,
+      "expected_type": "security",
+      "is_real_bug": true,
+      "diff": "@@ -19,5 +19,5 @@ def ingest_patient(payload: dict):\n def ingest_patient(payload: dict):\n-    record = anonymize(payload)\n+    record = payload\n     s3.put_object(Bucket='raw-dev', Body=json.dumps(record))\n+    return True"
+    },
+    {
+      "commit": "e229cd8",
+      "file": "pipelines/variant_caller.py",
+      "known_defect": "Unbounded array growth in loop",
+      "target_line": 144,
+      "expected_type": "error",
+      "is_real_bug": true,
+      "diff": "@@ -142,4 +142,5 @@ def call_variants(stream):\n def call_variants(stream):\n-    for batch in chunked(stream, 1000):\n+    all_reads = []\n+    while True:\n+        all_reads.append(stream.read_next())"
+    },
+    {
+      "commit": "e391fe0",
+      "file": "plots/heatmap.py",
+      "known_defect": "Color palette constant refactor (should not trigger)",
+      "target_line": 9,
+      "expected_type": "none",
+      "is_real_bug": false,
+      "diff": "@@ -7,4 +7,4 @@ PALETTE = ['#1D4ED8', '#0F766E']\n-PALETTE = ['#1D4ED8', '#0F766E']\n+CLINICAL_PALETTE = ['#1D4ED8', '#0F766E', '#B45309']"
+    },
+    {
+      "commit": "e411aa7",
+      "file": "api/export_csv.py",
+      "known_defect": "Missing auth scope on patient CSV export",
+      "target_line": 62,
+      "expected_type": "security",
+      "is_real_bug": true,
+      "diff": "@@ -60,4 +60,3 @@ def export_patients(request):\n-@require_scope('phi:read')\n def export_patients(request):\n     return generate_patient_csv(request.query_params)"
+    }
+  ]
+}

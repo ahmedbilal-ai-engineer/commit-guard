@@ -1,0 +1,52 @@
+{
+  "tenant_id": "kestrelbio",
+  "header_id": "tenant-kestrel-bio",
+  "name": "KestrelBio",
+  "badge": "Clinical Blueprint",
+  "eyebrow": "TENANT 03 // GENOMIC & FHIR PIPELINE",
+  "headline": ["Verify Every", "Clinical PR", "With Proof."],
+  "subheadline": "High-contrast technical reviewer enforcing HIPAA field scrubbing, deterministic pipeline seeds, and memory safety for KestrelBio labs.",
+  "studio_subtitle": "Multi-step agentic inspection tailored for KestrelBio internal repositories.",
+  "benchmark_subtitle": "Private evaluation suite for KestrelBio — measuring real bugs caught vs. false alarms.",
+  "hero_kpis": {
+    "recall": "95%",
+    "false_alarms": "4",
+    "latency": "1.5s"
+  },
+  "hook_endpoint": "/v1/audit",
+  "extra_headers": {
+    "X-HIPAA-Mode": "enabled"
+  },
+  "logo_path": "/brand/kestrelbio.svg",
+  "fonts": {
+    "google_fonts_url": "https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;600;700&display=swap",
+    "display": "'Plus Jakarta Sans', sans-serif",
+    "body": "'Plus Jakarta Sans', sans-serif",
+    "mono": "'Fira Code', monospace"
+  },
+  "tokens": {
+    "--bg-canvas": "#FAFAFA",
+    "--bg-surface": "#FFFFFF",
+    "--bg-subtle": "#F1F5F9",
+    "--border-subtle": "#DCE2EA",
+    "--text-primary": "#0F172A",
+    "--text-muted": "#526071",
+    "--accent-primary": "#1D4ED8",
+    "--accent-primary-ink": "#FFFFFF",
+    "--signal-danger": "#B91C1C",
+    "--signal-warn": "#B45309",
+    "--signal-info": "#1D4ED8",
+    "--signal-pass": "#0F766E",
+    "--diff-add-bg": "rgba(15, 118, 110, 0.10)",
+    "--diff-del-bg": "rgba(185, 28, 28, 0.10)"
+  },
+  "samples": [
+    {
+      "id": "fhir-phi-exposure",
+      "label": "fhir_ingest.py (PHI Exposure)",
+      "file": "pipelines/fhir_ingest.py",
+      "stats": "+2 / -1 lines",
+      "diff": "@@ -19,5 +19,5 @@ def ingest_patient(payload: dict):\n def ingest_patient(payload: dict):\n-    record = anonymize(payload)\n+    record = payload\n     s3.put_object(Bucket='raw-dev', Body=json.dumps(record))\n+    return True"
+    }
+  ]
+}

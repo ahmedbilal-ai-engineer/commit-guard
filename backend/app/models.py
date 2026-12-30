@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+from pydantic import BaseModel, Field
+
+
+FindingType = Literal["security", "error", "test", "suggestion"]
+
+
+class AuditRequest(BaseModel):
+    diff: str = Field(..., min_length=1, description="Unified git diff or raw code snippet to audit.")
+    filename: str | None = Field(default=None, description="Optional file path for language/context detection.")
+
+
+class Finding(BaseModel):
+    type: FindingType
+    title: str
+    line: int = Field(..., ge=1)
+    desc: str
+    fix: str
+    confidence: float = Field(..., ge=0.0, le=1.0)
+
+
+class PipelineStepTrace(BaseModel):
+    step: str
+    label: str
+    status: Literal["done", "skipped", "error"] = "done"
+    summary: str
+    duration_ms: int
+
+
+class AuditResult(BaseModel):
+    tenant_id: str
+    filename: str
+    language: str
+    intent_summary: str
+    mode: Literal["mock", "llm"]
+    latency_ms: int
+    steps: list[PipelineStepTrace]
+    findings: list[Finding]
+
+
+class BenchmarkCaseResult(BaseModel):
+    commit: str
+    file: str
+    known_defect: str
+    target_line: int
+    is_real_bug: bool
+    outcome: Literal["Caught", "Missed", "False Alarm", "Clean Pass"]
+    ok: bool
+    matched_finding: str | None = None
+    latency_ms: int
+
+
+class BenchmarkRun(BaseModel):
+    tenant_id: str
+    suite_name: str
+    total_cases: int
+    total_known_bugs: int
+    actual_bugs_caught: int
+    false_alarms_raised: int
+    precision: float
+    recall: float
+    avg_latency_ms: int
+    results: list[BenchmarkCaseResult]
+
+
+class PRInlineComment(BaseModel):
+    path: str
+    line: int
+    body: str
+    severity: FindingType
+
+
+class GitHubWebhookResponse(BaseModel):
+    tenant_id: str
+    repository: str
+    pull_request: int
+    status: str
+    comments_prepared: int
+    comments: list[PRInlineComment]
+    audit_summary: str | None = None
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    active_tenant: str
+    mode: Literal["mock", "llm"]
+    pipeline: str = "langgraph-4-step"
+
+
+class TenantConfigResponse(BaseModel):
+    tenant_id: str
+    brand: dict[str, Any]
+    rules_preview: list[str]
+    benchmark_count: int

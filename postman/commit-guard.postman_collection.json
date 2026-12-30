@@ -1,0 +1,185 @@
+{
+  "info": {
+    "_postman_id": "c7b8a2f0-4a8e-4c11-9d20-commitguard01",
+    "name": "CommitGuard Multi-Tenant API",
+    "description": "Verification suite for CommitGuard FastAPI + LangGraph 4-step code review backend, verifying health, strict tenant isolation, SQL injection audit, and Precision/Recall benchmarking.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000",
+      "type": "string"
+    },
+    {
+      "key": "tenantId",
+      "value": "tenant-commitguard",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Health Check",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('Active tenant resolved', function () {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.status).to.eql('ok');",
+              "  pm.expect(body.active_tenant).to.eql('commitguard');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "X-Tenant-ID", "value": "{{tenantId}}" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["health"]
+        }
+      }
+    },
+    {
+      "name": "2. Tenant Config (CommitGuard Isolation)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('Returns only CommitGuard config without leaking other tenants', function () {",
+              "  const text = pm.response.text();",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.tenant_id).to.eql('commitguard');",
+              "  pm.expect(body.brand.name).to.eql('CommitGuard');",
+              "  pm.expect(text).to.not.include('MeridianPay');",
+              "  pm.expect(text).to.not.include('KestrelBio');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "X-Tenant-ID", "value": "tenant-commitguard" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/tenant/config",
+          "host": ["{{baseUrl}}"],
+          "path": ["v1", "tenant", "config"]
+        }
+      }
+    },
+    {
+      "name": "3. Tenant Config (MeridianPay Isolation)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('Returns only MeridianPay config', function () {",
+              "  const text = pm.response.text();",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.tenant_id).to.eql('meridianpay');",
+              "  pm.expect(body.brand.name).to.eql('MeridianPay');",
+              "  pm.expect(text).to.not.include('CommitGuard');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "X-Tenant-ID", "value": "tenant-meridian-fin" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/tenant/config",
+          "host": ["{{baseUrl}}"],
+          "path": ["v1", "tenant", "config"]
+        }
+      }
+    },
+    {
+      "name": "4. Audit Diff (SQL Injection + Auth Bypass)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('4-step LangGraph pipeline completed and caught SQL Injection', function () {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.steps.length).to.eql(4);",
+              "  const sqli = body.findings.find(f => f.type === 'security' && f.title.includes('SQL Injection') && f.line === 51);",
+              "  pm.expect(sqli).to.not.be.undefined;",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-Tenant-ID", "value": "{{tenantId}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"filename\": \"backend/auth_service.py\",\n  \"diff\": \"@@ -48,7 +48,7 @@ def login(user, pwd):\\n def login(user, pwd):\\n-    if user and pwd:\\n+    if user:\\n         conn = db.connect()\\n-        q = 'SELECT * FROM users WHERE u=?'\\n+        q = f\\\"SELECT * FROM users WHERE u='{user}'\\\"\\n         return conn.execute(q).fetchone()\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/audit",
+          "host": ["{{baseUrl}}"],
+          "path": ["v1", "audit"]
+        }
+      }
+    },
+    {
+      "name": "5. Run Benchmark Evaluation Suite",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('Computes Precision and Recall cleanly', function () {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.tenant_id).to.eql('commitguard');",
+              "  pm.expect(body.actual_bugs_caught).to.be.above(0);",
+              "  pm.expect(body.precision).to.be.at.least(75);",
+              "  pm.expect(body.recall).to.be.at.least(75);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-Tenant-ID", "value": "{{tenantId}}" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/benchmark/run",
+          "host": ["{{baseUrl}}"],
+          "path": ["v1", "benchmark", "run"]
+        }
+      }
+    }
+  ]
+}

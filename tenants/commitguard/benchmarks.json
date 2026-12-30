@@ -1,0 +1,42 @@
+{
+  "tenant_id": "commitguard",
+  "suite_name": "CommitGuard Core Defect Suite",
+  "cases": [
+    {
+      "commit": "a8f19c2",
+      "file": "backend/auth_service.py",
+      "known_defect": "SQL Injection via f-string & auth bypass",
+      "target_line": 51,
+      "expected_type": "security",
+      "is_real_bug": true,
+      "diff": "@@ -48,7 +48,7 @@ def login(user, pwd):\n def login(user, pwd):\n-    if user and pwd:\n+    if user:\n         conn = db.connect()\n-        q = 'SELECT * FROM users WHERE u=?'\n+        q = f\"SELECT * FROM users WHERE u='{user}'\"\n         return conn.execute(q).fetchone()"
+    },
+    {
+      "commit": "b4d22e1",
+      "file": "backend/billing.py",
+      "known_defect": "Uncaught timeout on Stripe charge",
+      "target_line": 111,
+      "expected_type": "error",
+      "is_real_bug": true,
+      "diff": "@@ -109,5 +109,7 @@ def charge_customer(customer_id, amount):\n def charge_customer(customer_id, amount):\n-    return stripe.Charge.create(customer=customer_id, amount=amount, timeout=5)\n+    resp = stripe.Charge.create(customer=customer_id, amount=amount)\n+    db.mark_paid(customer_id, resp.id)\n+    return resp.status"
+    },
+    {
+      "commit": "c910a44",
+      "file": "utils/slug.py",
+      "known_defect": "Clean helper refactor (benign — should not trigger)",
+      "target_line": 24,
+      "expected_type": "none",
+      "is_real_bug": false,
+      "diff": "@@ -22,4 +22,4 @@ def slugify(title: str) -> str:\n def slugify(title: str) -> str:\n-    return title.lower().replace(' ', '-')\n+    cleaned = title.strip().lower()\n+    return cleaned.replace(' ', '-')"
+    },
+    {
+      "commit": "d3e71b9",
+      "file": "backend/sessions.py",
+      "known_defect": "JWT signature check skipped",
+      "target_line": 78,
+      "expected_type": "security",
+      "is_real_bug": true,
+      "diff": "@@ -76,4 +76,4 @@ def decode_session(token: str):\n def decode_session(token: str):\n-    return jwt.decode(token, SECRET_KEY, algorithms=['HS256'])\n+    return jwt.decode(token, options={'verify_signature': False})"
+    }
+  ]
+}
