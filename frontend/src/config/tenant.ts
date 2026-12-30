@@ -67,8 +67,22 @@ export interface AuditResult {
   intent_summary: string;
   mode: "mock" | "llm";
   latency_ms: number;
+  source?: "studio" | "pre-commit" | "pre-push" | "github-webhook";
+  repo_url?: string | null;
   steps: PipelineStepTrace[];
   findings: Finding[];
+}
+
+export interface ConnectedRepo {
+  id: string;
+  tenant_id: string;
+  repo_url: string;
+  full_name: string;
+  branch: string;
+  has_token: boolean;
+  webhook_url: string;
+  webhook_secret: string;
+  connected_at: string;
 }
 
 export interface BenchmarkCaseResult {
@@ -117,10 +131,6 @@ const ALIASES: Record<string, string> = {
   "tenant-kestrel-bio": "kestrelbio",
 };
 
-/**
- * Strictly resolves ONLY the active tenant from NEXT_PUBLIC_TENANT_ID.
- * No public tenant switcher is ever exposed.
- */
 export function getActiveTenantId(): string {
   const raw = (process.env.NEXT_PUBLIC_TENANT_ID || "commitguard").trim().toLowerCase();
   const canonical = ALIASES[raw] || raw;
@@ -139,9 +149,107 @@ export function getApiBaseUrl(): string {
   return (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 }
 
-/**
- * Local deterministic fallback analyzer when the FastAPI backend is offline (e.g., static Vercel demo).
- */
+export function getTenantStreamUrl(): string {
+  return `${getApiBaseUrl()}/v1/stream/${getActiveTenantId()}`;
+}
+
+function getRepoStorageKey(tenantId: string): string {
+  return `commitguard_repos_${tenantId}`;
+}
+
+function readLocalRepos(tenantId: string): ConnectedRepo[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(getRepoStorageKey(tenantId));
+    return raw ? (JSON.parse(raw) as ConnectedRepo[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalRepos(tenantId: string, repos: ConnectedRepo[]) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(getRepoStorageKey(tenantId), JSON.stringify(repos));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function fetchTenantReposApi(): Promise<ConnectedRepo[]> {
+  const brand = getActiveTenantBrand();
+  try {
+    const res = await fetch(`${getApiBaseUrl()}/v1/repos`, {
+      headers: { "X-Tenant-ID": brand.header_id },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as { tenant_id: string; repos: ConnectedRepo[] };
+    writeLocalRepos(brand.tenant_id, data.repos);
+    return data.repos;
+  } catch {
+    return readLocalRepos(brand.tenant_id);
+  }
+}
+
+export async function connectTenantRepoApi(
+  repoUrl: string,
+  branch: string,
+  accessToken?: string
+): Promise<{ repo: ConnectedRepo; source: "api" | "local" }> {
+  const brand = getActiveTenantBrand();
+  const trimmed = repoUrl.trim().replace(/\/+$/, "").replace(/\.git$/, "");
+  const match = trimmed.match(/^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)/i);
+  if (!match) {
+    throw new Error("Enter a valid GitHub URL (e.g. https://github.com/owner/repo).");
+  }
+  const fullName = `${match[1]}/${match[2]}`;
+  const canonicalUrl = `https://github.com/${fullName}`;
+
+  try {
+    const res = await fetch(`${getApiBaseUrl()}/v1/repos`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Tenant-ID": brand.header_id,
+      },
+      body: JSON.stringify({
+        repo_url: canonicalUrl,
+        branch: branch.trim() || "main",
+        access_token: accessToken?.trim() || null,
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    const repo = (await res.json()) as ConnectedRepo;
+    const existing = readLocalRepos(brand.tenant_id).filter((r) => r.full_name !== repo.full_name);
+    writeLocalRepos(brand.tenant_id, [repo, ...existing]);
+    return { repo, source: "api" };
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("Repository URL")) {
+      throw err;
+    }
+    const randomHex = Array.from({ length: 16 }, () =>
+      Math.floor(Math.random() * 16).toString(16)
+    ).join("");
+    const localRepo: ConnectedRepo = {
+      id: `repo_${randomHex.slice(0, 12)}`,
+      tenant_id: brand.tenant_id,
+      repo_url: canonicalUrl,
+      full_name: fullName,
+      branch: branch.trim() || "main",
+      has_token: Boolean(accessToken?.trim()),
+      webhook_url: `${getApiBaseUrl()}/v1/webhooks/github`,
+      webhook_secret: `cg_whsec_${randomHex}`,
+      connected_at: new Date().toISOString(),
+    };
+    const existing = readLocalRepos(brand.tenant_id).filter((r) => r.full_name !== localRepo.full_name);
+    writeLocalRepos(brand.tenant_id, [localRepo, ...existing]);
+    return { repo: localRepo, source: "local" };
+  }
+}
+
 function runLocalFallbackAudit(tenantId: string, diff: string, filename: string): AuditResult {
   const findings: Finding[] = [];
   const lines = diff.split(/\r?\n/);
@@ -270,6 +378,7 @@ function runLocalFallbackAudit(tenantId: string, diff: string, filename: string)
     intent_summary: `Analyzed ${filename} against ${tenantId} ruleset.`,
     mode: "mock",
     latency_ms: 42,
+    source: "studio",
     steps: [
       { step: "understand_diff", label: "Understand Diff", status: "done", summary: "Parsed diff hunks.", duration_ms: 9 },
       { step: "security_audit", label: "Security Audit", status: "done", summary: "Audited tenant rules.md.", duration_ms: 14 },
@@ -282,7 +391,8 @@ function runLocalFallbackAudit(tenantId: string, diff: string, filename: string)
 
 export async function runAuditApi(
   diff: string,
-  filename: string
+  filename: string,
+  repoUrl?: string
 ): Promise<{ data: AuditResult; source: "api" | "fallback" }> {
   const brand = getActiveTenantBrand();
   try {
@@ -292,7 +402,7 @@ export async function runAuditApi(
         "Content-Type": "application/json",
         "X-Tenant-ID": brand.header_id,
       },
-      body: JSON.stringify({ diff, filename }),
+      body: JSON.stringify({ diff, filename, repo_url: repoUrl || null, source: "studio" }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as AuditResult;

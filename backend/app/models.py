@@ -5,11 +5,14 @@ from pydantic import BaseModel, Field
 
 
 FindingType = Literal["security", "error", "test", "suggestion"]
+AuditSource = Literal["studio", "pre-commit", "pre-push", "github-webhook"]
 
 
 class AuditRequest(BaseModel):
     diff: str = Field(..., min_length=1, description="Unified git diff or raw code snippet to audit.")
     filename: str | None = Field(default=None, description="Optional file path for language/context detection.")
+    repo_url: str | None = Field(default=None, description="Optional repository URL associated with this diff.")
+    source: AuditSource = Field(default="studio", description="Origin of the audit request.")
 
 
 class Finding(BaseModel):
@@ -36,8 +39,33 @@ class AuditResult(BaseModel):
     intent_summary: str
     mode: Literal["mock", "llm"]
     latency_ms: int
+    source: AuditSource = "studio"
+    repo_url: str | None = None
     steps: list[PipelineStepTrace]
     findings: list[Finding]
+
+
+class ConnectRepoRequest(BaseModel):
+    repo_url: str = Field(..., min_length=10, description="GitHub repository URL, e.g. https://github.com/owner/repo")
+    branch: str = Field(default="main", description="Default branch to track.")
+    access_token: str | None = Field(default=None, description="Optional GitHub PAT for private repos (never returned).")
+
+
+class ConnectedRepo(BaseModel):
+    id: str
+    tenant_id: str
+    repo_url: str
+    full_name: str
+    branch: str
+    has_token: bool
+    webhook_url: str
+    webhook_secret: str
+    connected_at: str
+
+
+class RepoListResponse(BaseModel):
+    tenant_id: str
+    repos: list[ConnectedRepo]
 
 
 class BenchmarkCaseResult(BaseModel):

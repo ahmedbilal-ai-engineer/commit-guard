@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "c7b8a2f0-4a8e-4c11-9d20-commitguard01",
     "name": "CommitGuard Multi-Tenant API",
-    "description": "Verification suite for CommitGuard FastAPI + LangGraph 4-step code review backend, verifying health, strict tenant isolation, SQL injection audit, and Precision/Recall benchmarking.",
+    "description": "Verification suite for CommitGuard FastAPI + LangGraph 4-step code review backend, verifying health, strict tenant isolation, connected repositories, SQL injection audit, and Precision/Recall benchmarking.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -114,7 +114,73 @@
       }
     },
     {
-      "name": "4. Audit Diff (SQL Injection + Auth Bypass)",
+      "name": "4. Connect GitHub Repo (CommitGuard Tenant)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('Repo saved strictly under commitguard with webhook secret', function () {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.tenant_id).to.eql('commitguard');",
+              "  pm.expect(body.full_name).to.eql('ahmedbilal-ai-engineer/commit-guard');",
+              "  pm.expect(body.webhook_secret).to.include('cg_whsec_');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-Tenant-ID", "value": "tenant-commitguard" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"repo_url\": \"https://github.com/ahmedbilal-ai-engineer/commit-guard\",\n  \"branch\": \"main\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/repos",
+          "host": ["{{baseUrl}}"],
+          "path": ["v1", "repos"]
+        }
+      }
+    },
+    {
+      "name": "5. List Repos (Verify MeridianPay Does Not See CommitGuard Repo)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('MeridianPay repo list is strictly isolated', function () {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.tenant_id).to.eql('meridianpay');",
+              "  pm.expect(body.repos.length).to.eql(0);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "X-Tenant-ID", "value": "tenant-meridian-fin" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/repos",
+          "host": ["{{baseUrl}}"],
+          "path": ["v1", "repos"]
+        }
+      }
+    },
+    {
+      "name": "6. Audit Diff (SQL Injection + Pre-Commit Source)",
       "event": [
         {
           "listen": "test",
@@ -125,6 +191,7 @@
               "pm.test('4-step LangGraph pipeline completed and caught SQL Injection', function () {",
               "  const body = pm.response.json();",
               "  pm.expect(body.steps.length).to.eql(4);",
+              "  pm.expect(body.source).to.eql('pre-commit');",
               "  const sqli = body.findings.find(f => f.type === 'security' && f.title.includes('SQL Injection') && f.line === 51);",
               "  pm.expect(sqli).to.not.be.undefined;",
               "});"
@@ -140,7 +207,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"filename\": \"backend/auth_service.py\",\n  \"diff\": \"@@ -48,7 +48,7 @@ def login(user, pwd):\\n def login(user, pwd):\\n-    if user and pwd:\\n+    if user:\\n         conn = db.connect()\\n-        q = 'SELECT * FROM users WHERE u=?'\\n+        q = f\\\"SELECT * FROM users WHERE u='{user}'\\\"\\n         return conn.execute(q).fetchone()\"\n}"
+          "raw": "{\n  \"filename\": \"backend/auth_service.py\",\n  \"source\": \"pre-commit\",\n  \"diff\": \"@@ -48,7 +48,7 @@ def login(user, pwd):\\n def login(user, pwd):\\n-    if user and pwd:\\n+    if user:\\n         conn = db.connect()\\n-        q = 'SELECT * FROM users WHERE u=?'\\n+        q = f\\\"SELECT * FROM users WHERE u='{user}'\\\"\\n         return conn.execute(q).fetchone()\"\n}"
         },
         "url": {
           "raw": "{{baseUrl}}/v1/audit",
@@ -150,7 +217,7 @@
       }
     },
     {
-      "name": "5. Run Benchmark Evaluation Suite",
+      "name": "7. Run Benchmark Evaluation Suite",
       "event": [
         {
           "listen": "test",

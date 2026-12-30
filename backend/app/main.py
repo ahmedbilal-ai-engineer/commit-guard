@@ -17,25 +17,33 @@ from .models import (
     AuditRequest,
     AuditResult,
     BenchmarkRun,
+    ConnectedRepo,
+    ConnectRepoRequest,
     GitHubWebhookResponse,
     HealthResponse,
     PRInlineComment,
+    RepoListResponse,
     TenantConfigResponse,
 )
 from .tenant_loader import (
+    broadcast_tenant_event,
     get_tenant_history,
+    list_tenant_repos,
     load_tenant_benchmarks,
     load_tenant_brand,
     load_tenant_rules,
     resolve_tenant_id,
+    save_tenant_repo,
+    subscribe_tenant_stream,
+    unsubscribe_tenant_stream,
 )
 
 load_dotenv()
 
 app = FastAPI(
     title="CommitGuard Multi-Tenant Audit API",
-    version="1.0.0",
-    description="White-label 4-step LangGraph code review engine with strict per-tenant isolation.",
+    version="1.1.0",
+    description="White-label 4-step LangGraph code review engine with strict per-tenant isolation and live SSE pre-commit bridge.",
 )
 
 cors_origins = [
@@ -52,6 +60,32 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+async def _broadcast_audit_lifecycle(tenant_id: str, diff: str, result: AuditResult) -> None:
+    """Streams an incoming audit live to all open browser tabs subscribed to this tenant."""
+    await broadcast_tenant_event(
+        tenant_id,
+        "audit_started",
+        {
+            "tenant_id": tenant_id,
+            "filename": result.filename,
+            "diff": diff,
+            "source": result.source,
+            "repo_url": result.repo_url,
+        },
+    )
+    for idx, step in enumerate(result.steps):
+        await broadcast_tenant_event(
+            tenant_id,
+            "audit_step",
+            {"index": idx, **step.model_dump()},
+        )
+    await broadcast_tenant_event(
+        tenant_id,
+        "audit_complete",
+        {**result.model_dump(), "diff": diff},
+    )
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -84,17 +118,89 @@ def get_tenant_config(
     )
 
 
+@app.post("/v1/repos", response_model=ConnectedRepo)
+def connect_repo(
+    payload: ConnectRepoRequest,
+    request: Request,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
+) -> ConnectedRepo:
+    """Connects a GitHub repository strictly under the active tenant."""
+    tenant_id = resolve_tenant_id(x_tenant_id)
+    base_url = str(request.base_url).rstrip("/")
+    record = save_tenant_repo(
+        tenant_id=tenant_id,
+        repo_url=payload.repo_url,
+        branch=payload.branch,
+        access_token=payload.access_token,
+        api_base_url=base_url,
+    )
+    return ConnectedRepo(**record)
+
+
+@app.get("/v1/repos", response_model=RepoListResponse)
+def get_repos(
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
+) -> RepoListResponse:
+    """Returns ONLY repositories connected under the active tenant."""
+    tenant_id = resolve_tenant_id(x_tenant_id)
+    repos = [ConnectedRepo(**r) for r in list_tenant_repos(tenant_id)]
+    return RepoListResponse(tenant_id=tenant_id, repos=repos)
+
+
+@app.get("/v1/stream/{tenant_id}")
+async def stream_tenant_events(tenant_id: str, request: Request) -> StreamingResponse:
+    """
+    Server-Sent Events bridge for a specific tenant.
+    Whenever a local pre-commit hook or GitHub webhook audits a diff for this tenant,
+    connected browser tabs receive the diff, pipeline progress, and findings in real time.
+    """
+    canonical = resolve_tenant_id(tenant_id)
+    queue = subscribe_tenant_stream(canonical)
+
+    async def event_generator():
+        try:
+            yield f"event: connected\ndata: {json.dumps({'tenant_id': canonical, 'status': 'listening'})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    yield f"event: {msg['event']}\ndata: {json.dumps(msg['data'])}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            unsubscribe_tenant_stream(canonical, queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.post("/v1/audit", response_model=AuditResult)
-def audit_diff(
+async def audit_diff(
     payload: AuditRequest,
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
 ) -> AuditResult:
     tenant_id = resolve_tenant_id(x_tenant_id)
-    return run_audit_pipeline(
+    result = run_audit_pipeline(
         tenant_id=tenant_id,
         diff=payload.diff,
         filename=payload.filename,
     )
+    result.source = payload.source
+    result.repo_url = payload.repo_url
+
+    # Broadcast to open browser tabs when triggered externally (pre-commit / pre-push / webhook)
+    if payload.source != "studio":
+        await _broadcast_audit_lifecycle(tenant_id, payload.diff, result)
+
+    return result
 
 
 @app.post("/v1/audit/stream")
@@ -109,6 +215,8 @@ async def audit_diff_stream(
         diff=payload.diff,
         filename=payload.filename,
     )
+    result.source = payload.source
+    result.repo_url = payload.repo_url
 
     async def event_generator():
         for idx, step in enumerate(result.steps):
@@ -141,8 +249,9 @@ async def github_pr_webhook(
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
 ) -> GitHubWebhookResponse:
     """
-    Receives GitHub pull_request webhook events, fetches the PR diff via GitHub API,
-    runs the 4-step LangGraph audit, and prepares structured inline PR comments.
+    Receives GitHub pull_request or push webhook events, fetches the diff via GitHub API,
+    runs the 4-step LangGraph audit, broadcasts live to the tenant's browser tab,
+    and prepares structured inline PR comments.
     """
     tenant_id = resolve_tenant_id(x_tenant_id)
     body = await request.json()
@@ -151,9 +260,10 @@ async def github_pr_webhook(
     pr = body.get("pull_request") or {}
     repo = body.get("repository") or {}
     repo_full_name = repo.get("full_name", "unknown/repo")
+    repo_html_url = repo.get("html_url") or f"https://github.com/{repo_full_name}"
     pr_number = int(pr.get("number", body.get("number", 0)))
 
-    if action not in {"opened", "synchronize", "reopened"}:
+    if pr and action not in {"opened", "synchronize", "reopened"}:
         return GitHubWebhookResponse(
             tenant_id=tenant_id,
             repository=repo_full_name,
@@ -164,7 +274,7 @@ async def github_pr_webhook(
         )
 
     diff_text = body.get("diff") or ""
-    diff_url = pr.get("diff_url")
+    diff_url = pr.get("diff_url") or body.get("compare")
 
     if not diff_text and diff_url:
         headers = {"Accept": "application/vnd.github.v3.diff"}
@@ -183,6 +293,10 @@ async def github_pr_webhook(
         raise HTTPException(status_code=400, detail="Webhook payload missing pull_request.diff_url or diff content")
 
     audit = run_audit_pipeline(tenant_id=tenant_id, diff=diff_text, filename=pr.get("title"))
+    audit.source = "github-webhook"
+    audit.repo_url = repo_html_url
+
+    await _broadcast_audit_lifecycle(tenant_id, diff_text, audit)
 
     comments = [
         PRInlineComment(

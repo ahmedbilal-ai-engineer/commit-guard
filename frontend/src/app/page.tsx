@@ -1,13 +1,17 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
+  fetchTenantReposApi,
   getActiveTenantBenchmarks,
   getActiveTenantBrand,
+  getTenantStreamUrl,
   runAuditApi,
   runBenchmarkApi,
+  type AuditResult,
   type BenchmarkCaseResult,
+  type ConnectedRepo,
   type Finding,
 } from "@/config/tenant";
 import { PipelineSteps, type StepStatus } from "@/components/PipelineSteps";
@@ -15,6 +19,7 @@ import { DiffViewer } from "@/components/DiffViewer";
 import { FindingCard } from "@/components/FindingCard";
 import { BenchmarkTable } from "@/components/BenchmarkTable";
 import { HookModal } from "@/components/HookModal";
+import { ConnectRepoModal } from "@/components/ConnectRepoModal";
 
 type ViewId = "hero" | "studio" | "benchmark";
 
@@ -24,6 +29,13 @@ export default function CommitGuardWorkspace() {
 
   const [view, setView] = useState<ViewId>("hero");
   const [hookOpen, setHookOpen] = useState(false);
+  const [repoModalOpen, setRepoModalOpen] = useState(false);
+
+  // Connected Repositories (strictly scoped to active tenant)
+  const [repos, setRepos] = useState<ConnectedRepo[]>([]);
+  const [activeRepo, setActiveRepo] = useState<ConnectedRepo | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
+  const [liveEventBanner, setLiveEventBanner] = useState<string | null>(null);
 
   // Live Review Studio state
   const [selectedSampleIdx, setSelectedSampleIdx] = useState(0);
@@ -36,7 +48,7 @@ export default function CommitGuardWorkspace() {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [hasAudited, setHasAudited] = useState(false);
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
-  const [auditSource, setAuditSource] = useState<"api" | "fallback" | null>(null);
+  const [auditSource, setAuditSource] = useState<"api" | "fallback" | "live-bridge" | null>(null);
   const [intentSummary, setIntentSummary] = useState<string | null>(null);
 
   // Benchmark Lab state
@@ -63,6 +75,99 @@ export default function CommitGuardWorkspace() {
   });
   const [benchRunning, setBenchRunning] = useState(false);
 
+  // Load connected repositories for active tenant
+  useEffect(() => {
+    void fetchTenantReposApi().then((list) => {
+      setRepos(list);
+      if (list.length > 0) setActiveRepo(list[0]);
+    });
+  }, []);
+
+  // Real-time SSE Live Bridge: GET /v1/stream/{tenant_id}
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+    const streamUrl = getTenantStreamUrl();
+    const es = new EventSource(streamUrl);
+
+    es.addEventListener("connected", () => {
+      setSseConnected(true);
+    });
+
+    es.addEventListener("audit_started", (evt) => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data) as {
+          filename: string;
+          diff: string;
+          source: string;
+          repo_url?: string | null;
+        };
+        setView("studio");
+        setCustomMode(true);
+        setCustomFilename(data.filename || "staged.diff");
+        setCustomDiff(data.diff || "");
+        setScanning(true);
+        setScanKey((k) => k + 1);
+        setFindings([]);
+        setHasAudited(false);
+        setHighlightedLine(null);
+        setStepStatuses(["running", "idle", "idle", "idle"]);
+        setLiveEventBanner(
+          `Incoming ${data.source} audit on ${data.filename}`
+        );
+      } catch {
+        // ignore malformed payload
+      }
+    });
+
+    es.addEventListener("audit_step", (evt) => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data) as { index: number };
+        setStepStatuses((prev) =>
+          prev.map((_, i) =>
+            i <= data.index ? "done" : i === data.index + 1 ? "running" : "idle"
+          )
+        );
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("audit_complete", (evt) => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data) as AuditResult & { diff?: string };
+        setView("studio");
+        if (data.diff) {
+          setCustomMode(true);
+          setCustomFilename(data.filename);
+          setCustomDiff(data.diff);
+        }
+        setStepStatuses(["done", "done", "done", "done"]);
+        setScanning(false);
+        setHasAudited(true);
+        setAuditSource("live-bridge");
+        setIntentSummary(data.intent_summary);
+        setFindings(data.findings || []);
+        if (data.findings && data.findings.length > 0) {
+          setHighlightedLine(data.findings[0].line);
+        }
+        setLiveEventBanner(
+          `Live ${data.source || "bridge"} review completed (${data.findings.length} findings · ${data.latency_ms}ms)`
+        );
+      } catch {
+        // ignore
+      }
+    });
+
+    es.onerror = () => {
+      setSseConnected(false);
+    };
+
+    return () => {
+      es.close();
+      setSseConnected(false);
+    };
+  }, []);
+
   const activeSample = brand.samples[selectedSampleIdx] || brand.samples[0];
   const activeFilename = customMode ? customFilename : activeSample.file;
   const activeDiff = customMode ? customDiff : activeSample.diff;
@@ -74,6 +179,7 @@ export default function CommitGuardWorkspace() {
     setHasAudited(false);
     setHighlightedLine(null);
     setIntentSummary(null);
+    setLiveEventBanner(null);
     setStepStatuses(["idle", "idle", "idle", "idle"]);
   };
 
@@ -83,9 +189,10 @@ export default function CommitGuardWorkspace() {
     setFindings([]);
     setHasAudited(false);
     setHighlightedLine(null);
+    setLiveEventBanner(null);
     setStepStatuses(["running", "idle", "idle", "idle"]);
 
-    const apiPromise = runAuditApi(activeDiff, activeFilename);
+    const apiPromise = runAuditApi(activeDiff, activeFilename, activeRepo?.repo_url);
 
     const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await delay(380);
@@ -169,13 +276,22 @@ export default function CommitGuardWorkspace() {
           ))}
         </nav>
 
-        <button
-          type="button"
-          onClick={() => setHookOpen(true)}
-          className="chamfer-sm font-mono text-xs uppercase tracking-wider px-4 py-2 bg-accent text-accentInk border-none cursor-pointer hover:opacity-90 transition-opacity"
-        >
-          Pre-Push Hook
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setRepoModalOpen(true)}
+            className="font-mono text-xs uppercase tracking-wider px-3.5 py-2 bg-surface text-textPrimary border border-borderSubtle cursor-pointer hover:border-accent transition-colors"
+          >
+            {activeRepo ? `Repo: ${activeRepo.full_name.split("/")[1]}` : "Connect Repo"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setHookOpen(true)}
+            className="chamfer-sm font-mono text-xs uppercase tracking-wider px-4 py-2 bg-accent text-accentInk border-none cursor-pointer hover:opacity-90 transition-opacity"
+          >
+            Pre-Push Hook
+          </button>
+        </div>
       </header>
 
       {/* SCREEN 1: OVERVIEW (HERO) */}
@@ -296,9 +412,28 @@ export default function CommitGuardWorkspace() {
         <section className="max-w-[1360px] mx-auto px-4 md:px-10 pt-7 pb-16">
           <div className="flex flex-wrap items-end justify-between gap-4 mb-5">
             <div>
-              <h2 className="font-display text-2xl md:text-[1.75rem] font-bold tracking-tight m-0 mb-1">
-                Live Review Studio
-              </h2>
+              <div className="flex flex-wrap items-center gap-2.5 mb-1">
+                <h2 className="font-display text-2xl md:text-[1.75rem] font-bold tracking-tight m-0">
+                  Live Review Studio
+                </h2>
+                {activeRepo && (
+                  <button
+                    type="button"
+                    onClick={() => setRepoModalOpen(true)}
+                    className="font-mono text-[0.72rem] px-2.5 py-1 bg-surface border border-accent text-textPrimary cursor-pointer"
+                  >
+                    {activeRepo.full_name} · {activeRepo.branch}
+                  </button>
+                )}
+                <span className="inline-flex items-center gap-1.5 font-mono text-[0.7rem] px-2 py-0.5 border border-borderSubtle text-textMuted uppercase">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      sseConnected ? "bg-pass" : "bg-textMuted"
+                    }`}
+                  />
+                  {sseConnected ? "SSE Bridge Live" : "SSE Standby"}
+                </span>
+              </div>
               <p className="text-textMuted text-sm m-0">{brand.studio_subtitle}</p>
             </div>
 
@@ -334,11 +469,24 @@ export default function CommitGuardWorkspace() {
             </div>
           </div>
 
+          {liveEventBanner && (
+            <div className="mb-4 px-3.5 py-2 bg-surface border border-accent font-mono text-xs text-textPrimary flex items-center justify-between gap-2">
+              <span>{liveEventBanner}</span>
+              <button
+                type="button"
+                onClick={() => setLiveEventBanner(null)}
+                className="bg-transparent border-none text-textMuted cursor-pointer font-mono text-xs"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {customMode && (
             <div className="bg-surface border border-borderSubtle p-4 mb-5">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <label className="font-mono text-xs text-textMuted uppercase tracking-wider">
-                  Custom Unified Git Diff
+                  Unified Git Diff
                 </label>
                 <input
                   type="text"
@@ -376,7 +524,13 @@ export default function CommitGuardWorkspace() {
                   {scanning
                     ? "Scanning..."
                     : `${findings.length} finding${findings.length === 1 ? "" : "s"}`}
-                  {auditSource === "api" ? " · API" : auditSource === "fallback" ? " · Demo" : ""}
+                  {auditSource === "live-bridge"
+                    ? " · Live Bridge"
+                    : auditSource === "api"
+                    ? " · API"
+                    : auditSource === "fallback"
+                    ? " · Demo"
+                    : ""}
                 </span>
               </div>
 
@@ -389,9 +543,8 @@ export default function CommitGuardWorkspace() {
 
                 {!hasAudited && !scanning && (
                   <p className="text-textMuted text-sm m-0">
-                    Click <strong className="text-textPrimary">Run 4-Step Audit</strong> to scan
-                    the active diff against <strong className="text-textPrimary">{brand.name}</strong>{" "}
-                    rules.
+                    Click <strong className="text-textPrimary">Run 4-Step Audit</strong> or trigger a local{" "}
+                    <code className="font-mono text-textPrimary">git commit</code> with the Pre-Commit Live Bridge installed.
                   </p>
                 )}
 
@@ -448,8 +601,20 @@ export default function CommitGuardWorkspace() {
         </section>
       )}
 
-      {/* SCREEN 4: PRE-PUSH HOOK MODAL */}
+      {/* MODALS */}
       <HookModal open={hookOpen} brand={brand} onClose={() => setHookOpen(false)} />
+      <ConnectRepoModal
+        open={repoModalOpen}
+        brand={brand}
+        repos={repos}
+        activeRepo={activeRepo}
+        onSelectRepo={(repo) => setActiveRepo(repo)}
+        onRepoConnected={(repo) => {
+          setRepos((prev) => [repo, ...prev.filter((r) => r.full_name !== repo.full_name)]);
+          setActiveRepo(repo);
+        }}
+        onClose={() => setRepoModalOpen(false)}
+      />
     </div>
   );
 }
