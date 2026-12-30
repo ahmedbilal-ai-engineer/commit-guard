@@ -142,10 +142,9 @@ def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str,
     env_model = os.getenv("LLM_MODEL", "").strip()
 
     if gemini_key:
-        seed: list[str] = [m for m in (_CACHED_GEMINI_MODEL, env_model) if m]
+        seed: list[str] = [m for m in (_CACHED_GEMINI_MODEL, env_model, "gemini-flash-latest") if m]
         discovered = _discover_gemini_flash_models(gemini_key) if not _CACHED_GEMINI_MODEL else []
         seed.extend(discovered)
-        seed.extend(["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest"])
         candidates: list[str] = list(dict.fromkeys(seed))[:6]
         errors: list[str] = []
 
@@ -156,17 +155,19 @@ def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str,
                 "temperature": 0.1,
                 "maxOutputTokens": 2048,
             }
-            if "2.5-flash" in m and "lite" not in m:
+            if "flash-latest" in m or "gemini-3" in m:
+                gen_config["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+            elif "2.5-flash" in m and "lite" not in m:
                 gen_config["thinkingConfig"] = {"thinkingBudget": 0}
             payload = {
                 "contents": [{"parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}],
                 "generationConfig": gen_config,
             }
             try:
-                resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=15.0)
+                resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=25.0)
                 if resp.status_code == 400 and "thinkingConfig" in gen_config:
                     gen_config.pop("thinkingConfig", None)
-                    resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=15.0)
+                    resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=25.0)
                 if resp.status_code in (404, 429, 503):
                     errors.append(f"{m} HTTP {resp.status_code}: {resp.text[:140]}")
                     continue
