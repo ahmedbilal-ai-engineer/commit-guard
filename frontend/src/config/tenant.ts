@@ -252,7 +252,7 @@ export async function connectTenantRepoApi(
       full_name: fullName,
       branch: branch.trim() || "main",
       has_token: Boolean(accessToken?.trim()),
-      webhook_url: `${getApiBaseUrl()}/v1/webhooks/github`,
+      webhook_url: `${getApiBaseUrl()}/v1/webhooks/github?tenant_id=${brand.tenant_id}`,
       webhook_secret: `cg_whsec_${randomHex}`,
       connected_at: new Date().toISOString(),
     };

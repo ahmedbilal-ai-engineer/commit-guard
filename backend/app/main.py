@@ -325,6 +325,7 @@ def tenant_history(
 @app.post("/v1/webhooks/github", response_model=GitHubWebhookResponse)
 async def github_pr_webhook(
     request: Request,
+    tenant_id_query: str | None = None,
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
 ) -> GitHubWebhookResponse:
     """
@@ -332,7 +333,8 @@ async def github_pr_webhook(
     runs the 4-step LangGraph audit, broadcasts live to the tenant's browser tab,
     and prepares structured inline PR comments.
     """
-    tenant_id = resolve_tenant_id(x_tenant_id)
+    raw_tenant = x_tenant_id or request.query_params.get("tenant_id") or tenant_id_query
+    tenant_id = resolve_tenant_id(raw_tenant)
     body = await request.json()
 
     action = body.get("action", "opened")

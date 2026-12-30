@@ -12,9 +12,13 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException
 
-# Resolve repository root -> tenants/
-REPO_ROOT = Path(__file__).resolve().parents[2]
-TENANTS_DIR = REPO_ROOT / "tenants"
+# Resolve tenants/ directory cleanly both in local monorepo and on Vercel serverless
+_TENANTS_CANDIDATES = [
+    Path(__file__).resolve().parents[2] / "tenants",
+    Path(__file__).resolve().parents[1] / "tenants",
+    Path.cwd() / "tenants",
+]
+TENANTS_DIR = next((p for p in _TENANTS_CANDIDATES if p.is_dir()), _TENANTS_CANDIDATES[0])
 
 # Map X-Tenant-ID aliases (e.g. from pre-push/pre-commit hooks) to canonical tenant directory names
 TENANT_ALIASES: dict[str, str] = {
@@ -134,7 +138,7 @@ def save_tenant_repo(
         "full_name": full_name,
         "branch": branch.strip() or "main",
         "has_token": bool(access_token and access_token.strip()),
-        "webhook_url": f"{api_base_url.rstrip('/')}/v1/webhooks/github",
+        "webhook_url": f"{api_base_url.rstrip('/')}/v1/webhooks/github?tenant_id={tenant_id}",
         "webhook_secret": webhook_secret,
         "connected_at": datetime.now(timezone.utc).isoformat(),
     }

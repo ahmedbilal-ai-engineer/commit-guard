@@ -257,12 +257,12 @@ export function ConnectRepoModal({
                     </div>
                     <div className="flex items-center gap-2">
                       <code className="flex-1 bg-surface border border-borderSubtle px-3 py-2 font-mono text-xs text-textPrimary overflow-x-auto">
-                        {activeRepo?.webhook_url || `${apiUrl}/v1/webhooks/github`}
+                        {activeRepo?.webhook_url || `${apiUrl}/v1/webhooks/github?tenant_id=${brand.tenant_id}`}
                       </code>
                       <button
                         type="button"
                         onClick={() =>
-                          void copyText("whurl", activeRepo?.webhook_url || `${apiUrl}/v1/webhooks/github`)
+                          void copyText("whurl", activeRepo?.webhook_url || `${apiUrl}/v1/webhooks/github?tenant_id=${brand.tenant_id}`)
                         }
                         className="font-mono text-xs uppercase px-3 py-2 bg-surface border border-borderSubtle text-textPrimary cursor-pointer"
                       >
