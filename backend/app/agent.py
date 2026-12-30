@@ -463,13 +463,18 @@ def error_and_test_check(state: AgentState) -> dict[str, Any]:
                 missing_timeout = "timeout=" not in code
                 missing_try = "try:" not in block_text or "except" not in block_text
                 if missing_timeout or missing_try:
+                    is_urlopen = "urlopen" in code
                     findings.append(
                         {
                             "type": "error",
-                            "title": "Missing Error Handling & Timeout on External API Call",
+                            "title": "Missing Error Handling, Timeout & URL Scheme Validation",
                             "line": ln,
-                            "desc": "External HTTP request runs without a timeout or try/except around network and JSON parsing failures.",
-                            "fix": "Pass timeout=10 and wrap the network call and JSON decoding in try/except (URLError, TimeoutError, json.JSONDecodeError).",
+                            "desc": (
+                                "urllib.request.urlopen() runs without URL scheme validation (SSRF/file:// risk), timeout, or try/except around network/JSON failures."
+                                if is_urlopen
+                                else "External HTTP request runs without a timeout or try/except around network and JSON parsing failures."
+                            ),
+                            "fix": "Validate api_url starts with https://, pass timeout=10, and wrap the call + json.loads() in try/except (URLError, TimeoutError, json.JSONDecodeError).",
                             "confidence": 0.94,
                         }
                     )
