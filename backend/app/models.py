@@ -68,6 +68,24 @@ class RepoListResponse(BaseModel):
     repos: list[ConnectedRepo]
 
 
+class AuditRepoCommitRequest(BaseModel):
+    repo_url: str = Field(..., min_length=10)
+    branch: str = Field(default="main")
+    repo_id: str | None = Field(default=None)
+
+
+class RepoCommitAuditResponse(BaseModel):
+    tenant_id: str
+    repo_full_name: str
+    branch: str
+    commit_sha: str
+    commit_message: str
+    author: str
+    files_changed: int
+    diff: str
+    audit: AuditResult
+
+
 class BenchmarkCaseResult(BaseModel):
     commit: str
     file: str

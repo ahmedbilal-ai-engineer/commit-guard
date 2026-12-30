@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from .agent import is_mock_mode, run_audit_pipeline
 from .benchmark import run_tenant_benchmark
 from .models import (
+    AuditRepoCommitRequest,
     AuditRequest,
     AuditResult,
     BenchmarkRun,
@@ -22,12 +23,15 @@ from .models import (
     GitHubWebhookResponse,
     HealthResponse,
     PRInlineComment,
+    RepoCommitAuditResponse,
     RepoListResponse,
     TenantConfigResponse,
 )
 from .tenant_loader import (
+    _parse_github_repo,
     broadcast_tenant_event,
     get_tenant_history,
+    get_tenant_repo_token,
     list_tenant_repos,
     load_tenant_benchmarks,
     load_tenant_brand,
@@ -145,6 +149,81 @@ def get_repos(
     tenant_id = resolve_tenant_id(x_tenant_id)
     repos = [ConnectedRepo(**r) for r in list_tenant_repos(tenant_id)]
     return RepoListResponse(tenant_id=tenant_id, repos=repos)
+
+
+_CODE_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".java", ".rb", ".rs", ".sql", ".sh")
+
+
+@app.post("/v1/repos/audit-latest", response_model=RepoCommitAuditResponse)
+async def audit_latest_repo_commit(
+    payload: AuditRepoCommitRequest,
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
+) -> RepoCommitAuditResponse:
+    """Fetches the real latest commit diff from GitHub for a connected repo and audits it."""
+    tenant_id = resolve_tenant_id(x_tenant_id)
+    canonical_url, full_name = _parse_github_repo(payload.repo_url)
+    branch = payload.branch.strip() or "main"
+
+    token = get_tenant_repo_token(tenant_id, payload.repo_id) or os.getenv("GITHUB_TOKEN", "").strip()
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "CommitGuard-Auditor",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    api_url = f"https://api.github.com/repos/{full_name}/commits/{branch}"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.get(api_url, headers=headers)
+            if r.status_code == 404:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Repository '{full_name}' (branch '{branch}') not found or private. Check the URL or add a GitHub PAT.",
+                )
+            r.raise_for_status()
+            commit_data = r.json()
+    except HTTPException:
+        raise
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"GitHub API request failed: {exc}") from exc
+
+    files = [f for f in commit_data.get("files", []) if f.get("patch")]
+    if not files:
+        raise HTTPException(status_code=422, detail="Latest commit has no text patch/diff to audit.")
+
+    # Prefer source code files over lockfiles or docs
+    chosen = next(
+        (
+            f
+            for f in files
+            if f["filename"].lower().endswith(_CODE_EXTS)
+            and "package-lock.json" not in f["filename"].lower()
+        ),
+        files[0],
+    )
+
+    filename = chosen["filename"]
+    diff_text = chosen["patch"]
+    sha = str(commit_data.get("sha", ""))[:7]
+    message = str((commit_data.get("commit") or {}).get("message", "")).splitlines()[0]
+    author = str(((commit_data.get("commit") or {}).get("author") or {}).get("name", "unknown"))
+
+    audit = run_audit_pipeline(tenant_id=tenant_id, diff=diff_text, filename=filename)
+    audit.source = "github-webhook"
+    audit.repo_url = canonical_url
+
+    return RepoCommitAuditResponse(
+        tenant_id=tenant_id,
+        repo_full_name=full_name,
+        branch=branch,
+        commit_sha=sha,
+        commit_message=message,
+        author=author,
+        files_changed=len(files),
+        diff=diff_text,
+        audit=audit,
+    )
 
 
 @app.get("/v1/stream/{tenant_id}")

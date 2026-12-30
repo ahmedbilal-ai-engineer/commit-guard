@@ -85,6 +85,18 @@ export interface ConnectedRepo {
   connected_at: string;
 }
 
+export interface RepoCommitAuditResponse {
+  tenant_id: string;
+  repo_full_name: string;
+  branch: string;
+  commit_sha: string;
+  commit_message: string;
+  author: string;
+  files_changed: number;
+  diff: string;
+  audit: AuditResult;
+}
+
 export interface BenchmarkCaseResult {
   commit: string;
   file: string;
@@ -409,6 +421,77 @@ export async function runAuditApi(
     return { data, source: "api" };
   } catch {
     return { data: runLocalFallbackAudit(brand.tenant_id, diff, filename), source: "fallback" };
+  }
+}
+
+export async function auditLatestRepoCommitApi(
+  repo: ConnectedRepo
+): Promise<{ data: RepoCommitAuditResponse; source: "api" | "fallback" }> {
+  const brand = getActiveTenantBrand();
+  try {
+    const res = await fetch(`${getApiBaseUrl()}/v1/repos/audit-latest`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Tenant-ID": brand.header_id,
+      },
+      body: JSON.stringify({
+        repo_url: repo.repo_url,
+        branch: repo.branch,
+        repo_id: repo.id,
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as RepoCommitAuditResponse;
+    return { data, source: "api" };
+  } catch (err) {
+    // If backend returned a real 4xx/5xx error (e.g. repo not found), surface it;
+    // only fall back to direct public GitHub API when backend is unreachable.
+    if (err instanceof Error && !err.message.includes("Failed to fetch")) {
+      throw err;
+    }
+    const ghRes = await fetch(
+      `https://api.github.com/repos/${repo.full_name}/commits/${encodeURIComponent(repo.branch)}`,
+      { headers: { Accept: "application/vnd.github+json" } }
+    );
+    if (!ghRes.ok) {
+      throw new Error(`GitHub returned ${ghRes.status} for ${repo.full_name} (${repo.branch}).`);
+    }
+    const commit = (await ghRes.json()) as {
+      sha: string;
+      commit?: { message?: string; author?: { name?: string } };
+      files?: Array<{ filename: string; patch?: string }>;
+    };
+    const files = (commit.files || []).filter((f) => Boolean(f.patch));
+    if (files.length === 0) {
+      throw new Error("Latest commit has no text patch/diff to audit.");
+    }
+    const codeExts = [".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".java", ".rb", ".rs", ".sql", ".sh"];
+    const chosen =
+      files.find(
+        (f) =>
+          codeExts.some((ext) => f.filename.toLowerCase().endsWith(ext)) &&
+          !f.filename.toLowerCase().includes("package-lock.json")
+      ) || files[0];
+    const diff = chosen.patch || "";
+    const audit = runLocalFallbackAudit(brand.tenant_id, diff, chosen.filename);
+    return {
+      source: "fallback",
+      data: {
+        tenant_id: brand.tenant_id,
+        repo_full_name: repo.full_name,
+        branch: repo.branch,
+        commit_sha: commit.sha.slice(0, 7),
+        commit_message: (commit.commit?.message || "").split("\n")[0],
+        author: commit.commit?.author?.name || "unknown",
+        files_changed: files.length,
+        diff,
+        audit,
+      },
+    };
   }
 }
 

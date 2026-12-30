@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
+  auditLatestRepoCommitApi,
   fetchTenantReposApi,
   getActiveTenantBenchmarks,
   getActiveTenantBrand,
@@ -216,6 +217,53 @@ export default function CommitGuardWorkspace() {
     }
   };
 
+  const handleAuditLatestRepoCommit = async () => {
+    if (!activeRepo) return;
+    setScanning(true);
+    setScanKey((k) => k + 1);
+    setFindings([]);
+    setHasAudited(false);
+    setHighlightedLine(null);
+    setLiveEventBanner(`Fetching latest commit from ${activeRepo.full_name} (${activeRepo.branch})...`);
+    setStepStatuses(["running", "idle", "idle", "idle"]);
+
+    try {
+      const apiPromise = auditLatestRepoCommitApi(activeRepo);
+      const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      await delay(350);
+      setStepStatuses(["done", "running", "idle", "idle"]);
+      await delay(350);
+      setStepStatuses(["done", "done", "running", "idle"]);
+      await delay(350);
+      setStepStatuses(["done", "done", "done", "running"]);
+
+      const { data, source } = await apiPromise;
+      await delay(260);
+
+      setCustomMode(true);
+      setCustomFilename(data.audit.filename);
+      setCustomDiff(data.diff);
+      setStepStatuses(["done", "done", "done", "done"]);
+      setScanning(false);
+      setHasAudited(true);
+      setAuditSource(source);
+      setIntentSummary(data.audit.intent_summary);
+      setFindings(data.audit.findings);
+      if (data.audit.findings.length > 0) {
+        setHighlightedLine(data.audit.findings[0].line);
+      }
+      setLiveEventBanner(
+        `Audited ${data.repo_full_name} @ ${data.commit_sha} ("${data.commit_message}") · ${data.files_changed} file(s) changed`
+      );
+    } catch (err) {
+      setScanning(false);
+      setStepStatuses(["idle", "idle", "idle", "idle"]);
+      setLiveEventBanner(
+        `Error: ${err instanceof Error ? err.message : "Could not fetch latest commit."}`
+      );
+    }
+  };
+
   const handleRunBenchmark = async () => {
     setBenchRunning(true);
     const { data } = await runBenchmarkApi();
@@ -417,13 +465,23 @@ export default function CommitGuardWorkspace() {
                   Live Review Studio
                 </h2>
                 {activeRepo && (
-                  <button
-                    type="button"
-                    onClick={() => setRepoModalOpen(true)}
-                    className="font-mono text-[0.72rem] px-2.5 py-1 bg-surface border border-accent text-textPrimary cursor-pointer"
-                  >
-                    {activeRepo.full_name} · {activeRepo.branch}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setRepoModalOpen(true)}
+                      className="font-mono text-[0.72rem] px-2.5 py-1 bg-surface border border-accent text-textPrimary cursor-pointer"
+                    >
+                      {activeRepo.full_name} · {activeRepo.branch}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={scanning}
+                      onClick={() => void handleAuditLatestRepoCommit()}
+                      className="font-mono text-[0.72rem] uppercase tracking-wider px-2.5 py-1 bg-accent text-accentInk border border-accent cursor-pointer disabled:opacity-60"
+                    >
+                      {scanning ? "Fetching..." : "Audit Latest Commit"}
+                    </button>
+                  </>
                 )}
                 <span className="inline-flex items-center gap-1.5 font-mono text-[0.7rem] px-2 py-0.5 border border-borderSubtle text-textMuted uppercase">
                   <span

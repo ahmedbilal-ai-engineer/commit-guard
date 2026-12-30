@@ -149,6 +149,12 @@ def list_tenant_repos(tenant_id: str) -> list[dict[str, Any]]:
     return list(_TENANT_REPOS.get(tenant_id, []))
 
 
+def get_tenant_repo_token(tenant_id: str, repo_id: str | None) -> str | None:
+    if not repo_id:
+        return None
+    return _TENANT_TOKENS.get(tenant_id, {}).get(repo_id)
+
+
 def subscribe_tenant_stream(tenant_id: str) -> asyncio.Queue[dict[str, Any]]:
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=100)
     _TENANT_STREAMS.setdefault(tenant_id, set()).add(queue)
