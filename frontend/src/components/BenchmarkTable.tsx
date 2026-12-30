@@ -116,7 +116,7 @@ export function BenchmarkTable({
             {hasRun
               ? animPrecision !== null
                 ? `${Math.round(animPrecision)}%`
-                : "N/A"
+                : "—"
               : "—"}
           </div>
           <div className="text-sm font-semibold mb-1 text-textPrimary">Precision Score</div>
@@ -132,7 +132,7 @@ export function BenchmarkTable({
             {hasRun
               ? animRecall !== null
                 ? `${Math.round(animRecall)}%`
-                : "N/A"
+                : "—"
               : "—"}
           </div>
           <div className="text-sm font-semibold mb-1 text-textPrimary">Recall Score</div>
