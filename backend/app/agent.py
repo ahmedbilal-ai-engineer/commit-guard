@@ -88,15 +88,31 @@ def parse_unified_diff(diff: str) -> tuple[str | None, list[ParsedLine]]:
     return detected_file, parsed
 
 
+def _parse_llm_findings(text: str) -> list[dict[str, Any]]:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    data = json.loads(cleaned)
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return data.get("findings", [])
+    return []
+
+
 def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """Call Gemini or OpenAI REST API for structured JSON findings when MOCK_LLM=false."""
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    """Call Gemini or OpenAI REST API for structured JSON findings when MOCK_LLM=false.
+    Surfaces exact HTTP status codes and error bodies instead of silently swallowing failures."""
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip().strip('"').strip("'")
     model = os.getenv("LLM_MODEL", "gemini-2.5-flash").strip()
 
-    try:
-        if gemini_key:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
+    if gemini_key:
+        candidates = [model] + [m for m in ("gemini-2.5-flash", "gemini-2.0-flash") if m != model]
+        last_err = "Unknown Gemini error"
+        for m in candidates:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
             payload = {
                 "contents": [{"parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}],
                 "generationConfig": {
@@ -104,14 +120,25 @@ def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str,
                     "temperature": 0.1,
                 },
             }
-            resp = httpx.post(url, json=payload, timeout=25.0)
-            resp.raise_for_status()
-            text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            data = json.loads(text)
-            return (data if isinstance(data, list) else data.get("findings", [])), None
+            try:
+                resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=25.0)
+                if resp.status_code in (404, 503):
+                    last_err = f"Gemini ({m}) HTTP {resp.status_code}: {resp.text[:240]}"
+                    continue
+                if resp.status_code >= 400:
+                    return None, f"Gemini ({m}) HTTP {resp.status_code}: {resp.text[:300]}"
+                body = resp.json()
+                text = body["candidates"][0]["content"]["parts"][0]["text"]
+                return _parse_llm_findings(text), None
+            except httpx.HTTPError as exc:
+                last_err = f"Gemini ({m}) network error: {exc}"
+            except Exception as exc:
+                last_err = f"Gemini ({m}) parse error: {exc}"
+        return None, last_err
 
-        if openai_key:
-            oai_model = model if model.startswith("gpt-") else "gpt-4o-mini"
+    if openai_key:
+        oai_model = model if model.startswith("gpt-") else "gpt-4o-mini"
+        try:
             resp = httpx.post(
                 "https://api.openai.com/v1/chat/completions",
                 headers={"Authorization": f"Bearer {openai_key}"},
@@ -126,12 +153,15 @@ def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str,
                 },
                 timeout=25.0,
             )
-            resp.raise_for_status()
+            if resp.status_code >= 400:
+                return None, f"OpenAI ({oai_model}) HTTP {resp.status_code}: {resp.text[:300]}"
             content = resp.json()["choices"][0]["message"]["content"]
-            data = json.loads(content)
-            return data.get("findings", []), None
-    except Exception as exc:
-        return None, f"LLM API call failed: {exc}"
+            return _parse_llm_findings(content), None
+        except httpx.HTTPError as exc:
+            return None, f"OpenAI ({oai_model}) network error: {exc}"
+        except Exception as exc:
+            return None, f"OpenAI ({oai_model}) parse error: {exc}"
+
     return None, "MOCK_LLM=false but neither GEMINI_API_KEY nor OPENAI_API_KEY is configured."
 
 
