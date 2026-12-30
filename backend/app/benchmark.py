@@ -29,7 +29,22 @@ def run_tenant_benchmark(tenant_id: str) -> BenchmarkRun:
         )
         total_latency += audit.latency_ms
 
-        # Match finding within +/- 3 lines of target_line (or any high-severity finding in the hunk)
+        if audit.status == "error":
+            results.append(
+                BenchmarkCaseResult(
+                    commit=case["commit"],
+                    file=case["file"],
+                    known_defect=case["known_defect"],
+                    target_line=None,
+                    is_real_bug=is_real_bug,
+                    outcome="Audit Error",
+                    ok=False,
+                    error_message=audit.error_message,
+                    latency_ms=audit.latency_ms,
+                )
+            )
+            continue
+
         matched = next(
             (f for f in audit.findings if abs(f.line - target_line) <= 3),
             audit.findings[0] if audit.findings else None,
@@ -57,25 +72,28 @@ def run_tenant_benchmark(tenant_id: str) -> BenchmarkRun:
                 commit=case["commit"],
                 file=case["file"],
                 known_defect=case["known_defect"],
-                target_line=target_line,
+                target_line=matched.line if matched else (target_line if is_real_bug else None),
                 is_real_bug=is_real_bug,
                 outcome=outcome,
                 ok=ok,
                 matched_finding=matched.title if matched else None,
+                finding_count=len(audit.findings),
                 latency_ms=audit.latency_ms,
             )
         )
 
-    precision = round((tp / (tp + fp)) * 100, 1) if (tp + fp) > 0 else 100.0
-    recall = round((tp / total_known_bugs) * 100, 1) if total_known_bugs > 0 else 100.0
+    precision = round((tp / (tp + fp)) * 100, 1) if (tp + fp) > 0 else None
+    recall = round((tp / total_known_bugs) * 100, 1) if total_known_bugs > 0 else None
     avg_latency = round(total_latency / len(cases)) if cases else 0
 
     return BenchmarkRun(
+        mode="ground-truth",
         tenant_id=tenant_id,
         suite_name=suite.get("suite_name", f"{tenant_id} Benchmark Suite"),
         total_cases=len(cases),
         total_known_bugs=total_known_bugs,
         actual_bugs_caught=tp,
+        issues_flagged=tp + fp,
         false_alarms_raised=fp,
         precision=precision,
         recall=recall,

@@ -33,6 +33,8 @@ class PipelineStepTrace(BaseModel):
 
 
 class AuditResult(BaseModel):
+    status: Literal["ok", "error"] = "ok"
+    error_message: str | None = None
     tenant_id: str
     filename: str
     language: str
@@ -90,23 +92,27 @@ class BenchmarkCaseResult(BaseModel):
     commit: str
     file: str
     known_defect: str
-    target_line: int
+    target_line: int | None = None
     is_real_bug: bool
-    outcome: Literal["Caught", "Missed", "False Alarm", "Clean Pass"]
+    outcome: Literal["Caught", "Missed", "False Alarm", "Clean Pass", "Flagged", "Audit Error", "Skipped"]
     ok: bool
     matched_finding: str | None = None
+    finding_count: int = 0
+    error_message: str | None = None
     latency_ms: int
 
 
 class BenchmarkRun(BaseModel):
+    mode: Literal["ground-truth", "live-repo"] = "ground-truth"
     tenant_id: str
     suite_name: str
     total_cases: int
     total_known_bugs: int
     actual_bugs_caught: int
+    issues_flagged: int = 0
     false_alarms_raised: int
-    precision: float
-    recall: float
+    precision: float | None = None
+    recall: float | None = None
     avg_latency_ms: int
     results: list[BenchmarkCaseResult]
 

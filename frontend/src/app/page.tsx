@@ -51,6 +51,7 @@ export default function CommitGuardWorkspace() {
   const [hasAudited, setHasAudited] = useState(false);
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
   const [auditSource, setAuditSource] = useState<"api" | "fallback" | "live-bridge" | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
   const [intentSummary, setIntentSummary] = useState<string | null>(null);
 
   // Benchmark Lab state
@@ -59,7 +60,7 @@ export default function CommitGuardWorkspace() {
       commit: c.commit,
       file: c.file,
       known_defect: c.known_defect,
-      target_line: c.target_line,
+      target_line: c.is_real_bug ? c.target_line : null,
       is_real_bug: c.is_real_bug,
       outcome: "Caught",
       ok: true,
@@ -69,11 +70,18 @@ export default function CommitGuardWorkspace() {
   );
   const [benchHasRun, setBenchHasRun] = useState(false);
   const [benchRunKey, setBenchRunKey] = useState(0);
-  const [benchMetrics, setBenchMetrics] = useState({
+  const [benchMetrics, setBenchMetrics] = useState<{
+    caught: number;
+    falseAlarms: number;
+    commitsScanned: number;
+    precision: number | null;
+    recall: number | null;
+  }>({
     caught: 0,
     falseAlarms: 0,
-    precision: 0,
-    recall: 0,
+    commitsScanned: 0,
+    precision: null,
+    recall: null,
   });
   const [heroKpis, setHeroKpis] = useState<{
     recall: string;
@@ -98,7 +106,7 @@ export default function CommitGuardWorkspace() {
     });
     void runBenchmarkApi().then(({ data }) => {
       setHeroKpis({
-        recall: `${Math.round(data.recall)}%`,
+        recall: data.recall !== null ? `${Math.round(data.recall)}%` : "N/A",
         falseAlarms: String(data.false_alarms_raised),
         latency:
           data.avg_latency_ms >= 1000
@@ -214,6 +222,7 @@ export default function CommitGuardWorkspace() {
     setScanKey((k) => k + 1);
     setFindings([]);
     setHasAudited(false);
+    setAuditError(null);
     setHighlightedLine(null);
     setLiveEventBanner(null);
     setStepStatuses(["running", "idle", "idle", "idle"]);
@@ -236,9 +245,14 @@ export default function CommitGuardWorkspace() {
     setHasAudited(true);
     setAuditSource(source);
     setIntentSummary(data.intent_summary);
-    setFindings(data.findings);
-    if (data.findings.length > 0) {
-      setHighlightedLine(data.findings[0].line);
+    if (data.status === "error") {
+      setAuditError(data.error_message || "Audit pipeline returned an error.");
+      setFindings([]);
+    } else {
+      setFindings(data.findings);
+      if (data.findings.length > 0) {
+        setHighlightedLine(data.findings[0].line);
+      }
     }
   };
 
@@ -248,6 +262,7 @@ export default function CommitGuardWorkspace() {
     setScanKey((k) => k + 1);
     setFindings([]);
     setHasAudited(false);
+    setAuditError(null);
     setHighlightedLine(null);
     setLiveEventBanner(`Fetching latest commit from ${activeRepo.full_name} (${activeRepo.branch})...`);
     setStepStatuses(["running", "idle", "idle", "idle"]);
@@ -273,19 +288,25 @@ export default function CommitGuardWorkspace() {
       setHasAudited(true);
       setAuditSource(source);
       setIntentSummary(data.audit.intent_summary);
-      setFindings(data.audit.findings);
-      if (data.audit.findings.length > 0) {
-        setHighlightedLine(data.audit.findings[0].line);
+      if (data.audit.status === "error") {
+        setAuditError(data.audit.error_message || "Audit pipeline returned an error.");
+        setFindings([]);
+      } else {
+        setFindings(data.audit.findings);
+        if (data.audit.findings.length > 0) {
+          setHighlightedLine(data.audit.findings[0].line);
+        }
       }
       setLiveEventBanner(
         `Audited ${data.repo_full_name} @ ${data.commit_sha} ("${data.commit_message}") · ${data.files_changed} file(s) changed`
       );
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not fetch latest commit.";
       setScanning(false);
+      setHasAudited(true);
+      setAuditError(msg);
       setStepStatuses(["idle", "idle", "idle", "idle"]);
-      setLiveEventBanner(
-        `Error: ${err instanceof Error ? err.message : "Could not fetch latest commit."}`
-      );
+      setLiveEventBanner(`Audit Error: ${msg}`);
     }
   };
 
@@ -300,20 +321,23 @@ export default function CommitGuardWorkspace() {
           : await runBenchmarkApi();
       setBenchRows(data.results);
       setBenchMetrics({
-        caught: data.actual_bugs_caught,
+        caught: mode === "repo" ? (data.issues_flagged ?? data.actual_bugs_caught) : data.actual_bugs_caught,
         falseAlarms: data.false_alarms_raised,
+        commitsScanned: data.total_cases,
         precision: data.precision,
         recall: data.recall,
       });
-      setHeroKpis({
-        recall: `${Math.round(data.recall)}%`,
-        falseAlarms: String(data.false_alarms_raised),
-        latency:
-          data.avg_latency_ms >= 1000
-            ? `${(data.avg_latency_ms / 1000).toFixed(1)}s`
-            : `${data.avg_latency_ms}ms`,
-        live: true,
-      });
+      if (mode === "tenant") {
+        setHeroKpis({
+          recall: data.recall !== null ? `${Math.round(data.recall)}%` : "N/A",
+          falseAlarms: String(data.false_alarms_raised),
+          latency:
+            data.avg_latency_ms >= 1000
+              ? `${(data.avg_latency_ms / 1000).toFixed(1)}s`
+              : `${data.avg_latency_ms}ms`,
+          live: true,
+        });
+      }
       setBenchHasRun(true);
       setBenchRunKey((k) => k + 1);
     } catch (err) {
@@ -650,7 +674,13 @@ export default function CommitGuardWorkspace() {
                   </p>
                 )}
 
-                {hasAudited && findings.length === 0 && (
+                {auditError && (
+                  <p className="text-danger font-mono text-xs m-0 p-2.5 border border-danger bg-canvas">
+                    AUDIT ERROR: {auditError}
+                  </p>
+                )}
+
+                {hasAudited && !auditError && findings.length === 0 && (
                   <p className="text-pass font-mono text-xs m-0">
                     ✓ Zero high-signal defects detected. Safe to push.
                   </p>
@@ -740,8 +770,10 @@ export default function CommitGuardWorkspace() {
           )}
 
           <BenchmarkTable
+            mode={benchMode === "repo" && activeRepo ? "live-repo" : "ground-truth"}
             caught={benchMetrics.caught}
             falseAlarms={benchMetrics.falseAlarms}
+            commitsScanned={benchMetrics.commitsScanned}
             precision={benchMetrics.precision}
             recall={benchMetrics.recall}
             hasRun={benchHasRun}

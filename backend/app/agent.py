@@ -31,6 +31,7 @@ class AgentState(TypedDict):
     final_findings: list[Finding]
     steps: list[PipelineStepTrace]
     mode: str  # "mock" | "llm"
+    error_message: str | None
 
 
 _HUNK_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@")
@@ -87,7 +88,7 @@ def parse_unified_diff(diff: str) -> tuple[str | None, list[ParsedLine]]:
     return detected_file, parsed
 
 
-def _call_llm_json(system_prompt: str, user_prompt: str) -> list[dict[str, Any]] | None:
+def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str, Any]] | None, str | None]:
     """Call Gemini or OpenAI REST API for structured JSON findings when MOCK_LLM=false."""
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     openai_key = os.getenv("OPENAI_API_KEY", "").strip()
@@ -107,7 +108,7 @@ def _call_llm_json(system_prompt: str, user_prompt: str) -> list[dict[str, Any]]
             resp.raise_for_status()
             text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
             data = json.loads(text)
-            return data if isinstance(data, list) else data.get("findings", [])
+            return (data if isinstance(data, list) else data.get("findings", [])), None
 
         if openai_key:
             oai_model = model if model.startswith("gpt-") else "gpt-4o-mini"
@@ -128,10 +129,38 @@ def _call_llm_json(system_prompt: str, user_prompt: str) -> list[dict[str, Any]]
             resp.raise_for_status()
             content = resp.json()["choices"][0]["message"]["content"]
             data = json.loads(content)
-            return data.get("findings", [])
-    except Exception:
-        return None
-    return None
+            return data.get("findings", []), None
+    except Exception as exc:
+        return None, f"LLM API call failed: {exc}"
+    return None, "MOCK_LLM=false but neither GEMINI_API_KEY nor OPENAI_API_KEY is configured."
+
+
+def _extract_python_functions(parsed: list[ParsedLine]) -> list[dict[str, Any]]:
+    """Groups added/context Python lines into function blocks with start line and body lines."""
+    blocks: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for p in parsed:
+        if p["kind"] == "del":
+            continue
+        code = p["code"]
+        m = re.match(r"^\s*(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", code)
+        if m:
+            if current:
+                blocks.append(current)
+            current = {
+                "name": m.group(1),
+                "start_line": p["line"],
+                "lines": [p],
+            }
+        elif current is not None:
+            if code.strip() and not code.startswith((" ", "\t")) and not code.startswith("#"):
+                blocks.append(current)
+                current = None
+            else:
+                current["lines"].append(p)
+    if current:
+        blocks.append(current)
+    return blocks
 
 
 # --- LangGraph Node 1: Understand Diff ---
@@ -166,8 +195,8 @@ def understand_diff(state: AgentState) -> dict[str, Any]:
 def security_audit(state: AgentState) -> dict[str, Any]:
     t0 = time.perf_counter()
     findings: list[dict[str, Any]] = []
+    error_message = state.get("error_message")
     parsed = state["parsed_lines"]
-    rules_lower = state["rules_md"].lower()
     added_lines = [p for p in parsed if p["kind"] == "add"]
     deleted_lines = [p for p in parsed if p["kind"] == "del"]
 
@@ -177,33 +206,53 @@ def security_audit(state: AgentState) -> dict[str, Any]:
             "Return a JSON array of objects with keys: type ('security'), title, line (int), desc, fix, confidence (0..1)."
         )
         usr_p = f"TENANT RULES:\n{state['rules_md']}\n\nFILE: {state['filename']}\nDIFF:\n{state['diff']}"
-        llm_res = _call_llm_json(sys_p, usr_p)
-        if llm_res is not None:
+        llm_res, llm_err = _call_llm_json(sys_p, usr_p)
+        if llm_err:
+            elapsed = max(1, int((time.perf_counter() - t0) * 1000))
+            return {
+                "error_message": llm_err,
+                "steps": [
+                    *state["steps"],
+                    PipelineStepTrace(
+                        step="security_audit",
+                        label="Security Audit",
+                        status="error",
+                        summary=llm_err,
+                        duration_ms=elapsed,
+                    ),
+                ],
+            }
+        if llm_res:
             findings.extend(llm_res)
-
-    if not findings:
-        # Deterministic rule-backed analyzer (used in MOCK_LLM=true and as safe fallback)
-        for p in added_lines:
+    else:
+        # Deterministic rule-backed analyzer (MOCK_LLM=true)
+        # 1. Single-line and multi-line SQL injection detection
+        for idx, p in enumerate(added_lines):
             code = p["code"]
             ln = p["line"]
-
-            # SQL Injection detection
-            if (
-                re.search(r"(SELECT|INSERT|UPDATE|DELETE)\b", code, re.IGNORECASE)
-                and (re.search(r"f[\"'].*\{.*\}.*[\"']", code) or "+" in code or ".format(" in code or "%s" in code and "%" in code)
-            ):
+            prev_window = " ".join(
+                added_lines[j]["code"] for j in range(max(0, idx - 3), idx + 1)
+            )
+            has_sql_context = bool(
+                re.search(r"\b(SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|FROM\s+\w+\s+WHERE)\b", prev_window, re.IGNORECASE)
+            )
+            has_dynamic_interp = bool(
+                re.search(r"f[\"'].*\{.+\}.*[\"']", code)
+                or (re.search(r"\b(SELECT|INSERT|UPDATE|DELETE|WHERE)\b", code, re.IGNORECASE) and ("+" in code or ".format(" in code or ("%s" in code and "%" in code)))
+            )
+            if has_sql_context and has_dynamic_interp and not code.lstrip().startswith("#"):
                 findings.append(
                     {
                         "type": "security",
                         "title": "SQL Injection Risk",
                         "line": ln,
                         "desc": "User-controlled value is interpolated directly into the SQL query string.",
-                        "fix": "Use parameterized placeholders: execute('... WHERE u = ?', (user,)).",
+                        "fix": "Use parameterized placeholders (e.g., cursor.execute('... WHERE col = ?', (value,))).",
                         "confidence": 0.98,
                     }
                 )
 
-            # JWT signature verification disabled
+            # 2. JWT signature verification disabled
             if "verify_signature" in code and "False" in code:
                 findings.append(
                     {
@@ -216,7 +265,7 @@ def security_audit(state: AgentState) -> dict[str, Any]:
                     }
                 )
 
-            # PCI-DSS PAN / Card number logged (MeridianPay & general)
+            # 3. PCI-DSS PAN / Card number logged
             if re.search(r"log\.\w+\(.*(cardNum|card_num|pan|cvv|ssn)", code, re.IGNORECASE):
                 findings.append(
                     {
@@ -229,7 +278,7 @@ def security_audit(state: AgentState) -> dict[str, Any]:
                     }
                 )
 
-            # Unverified Stripe / Webhook signature
+            # 4. Unverified Webhook HMAC signature
             if "json.Unmarshal" in code and any("ConstructEvent" in d["code"] for d in deleted_lines):
                 findings.append(
                     {
@@ -242,7 +291,7 @@ def security_audit(state: AgentState) -> dict[str, Any]:
                     }
                 )
 
-            # HIPAA / PHI Anonymization removed (KestrelBio)
+            # 5. HIPAA / PHI Anonymization removed
             if any("anonymize(" in d["code"] for d in deleted_lines) and re.search(r"record\s*=\s*payload", code):
                 findings.append(
                     {
@@ -255,7 +304,7 @@ def security_audit(state: AgentState) -> dict[str, Any]:
                     }
                 )
 
-            # Hardcoded secrets
+            # 6. Hardcoded secrets
             if re.search(r"(api_key|secret_key|password)\s*=\s*[\"'][A-Za-z0-9_\-]{12,}[\"']", code, re.IGNORECASE):
                 findings.append(
                     {
@@ -268,7 +317,33 @@ def security_audit(state: AgentState) -> dict[str, Any]:
                     }
                 )
 
-        # Auth scope / decorator removed
+        # 7. Auth / Token verification bypass in added Python functions
+        for fn in _extract_python_functions(parsed):
+            fn_name = fn["name"].lower()
+            if any(k in fn_name for k in ("verify", "auth", "session", "admin", "permission", "token")):
+                body_lines = fn["lines"][1:]
+                body_code = "\n".join(x["code"] for x in body_lines)
+                has_return_true = any(re.search(r"\breturn\s+True\b", x["code"]) for x in body_lines)
+                has_comparison = bool(
+                    re.search(r"(==|!=|compare_digest|check_password|verify_password|jwt\.decode)", body_code)
+                )
+                if has_return_true and not has_comparison:
+                    target_ln = next(
+                        (x["line"] for x in reversed(body_lines) if re.search(r"\breturn\s+True\b", x["code"])),
+                        fn["start_line"],
+                    )
+                    findings.append(
+                        {
+                            "type": "security",
+                            "title": "Auth Verification Bypassed",
+                            "line": target_ln,
+                            "desc": f"Function `{fn['name']}()` returns True without verifying credentials or comparing tokens (fails open).",
+                            "fix": "Return False when expected_token is empty and use hmac.compare_digest(provided_token, expected_token).",
+                            "confidence": 0.97,
+                        }
+                    )
+
+        # 8. Removed auth decorators / password checks
         for d in deleted_lines:
             if "@require_scope" in d["code"] or "@login_required" in d["code"]:
                 target_ln = next((p["line"] for p in parsed if p["line"] >= d["line"] and p["kind"] != "del"), d["line"])
@@ -277,8 +352,8 @@ def security_audit(state: AgentState) -> dict[str, Any]:
                         "type": "security",
                         "title": "Missing Auth Scope Decorator",
                         "line": target_ln,
-                        "desc": "Authorization decorator was removed from a sensitive clinical export endpoint.",
-                        "fix": "Restore @require_scope('phi:read') before exposing patient data.",
+                        "desc": "Authorization decorator was removed from a sensitive endpoint.",
+                        "fix": "Restore @require_scope('phi:read') before exposing data.",
                         "confidence": 0.96,
                     }
                 )
@@ -295,9 +370,6 @@ def security_audit(state: AgentState) -> dict[str, Any]:
                     }
                 )
 
-        # Suppress unused variable lint if rules_lower used for future extensions
-        _ = rules_lower
-
     elapsed = max(1, int((time.perf_counter() - t0) * 1000))
     trace = PipelineStepTrace(
         step="security_audit",
@@ -307,6 +379,7 @@ def security_audit(state: AgentState) -> dict[str, Any]:
         duration_ms=elapsed,
     )
     return {
+        "error_message": error_message,
         "raw_findings": [*state["raw_findings"], *findings],
         "steps": [*state["steps"], trace],
     }
@@ -315,6 +388,20 @@ def security_audit(state: AgentState) -> dict[str, Any]:
 # --- LangGraph Node 3: Error Handling & Test Check ---
 def error_and_test_check(state: AgentState) -> dict[str, Any]:
     t0 = time.perf_counter()
+    if state.get("error_message"):
+        return {
+            "steps": [
+                *state["steps"],
+                PipelineStepTrace(
+                    step="error_and_test_check",
+                    label="Error & Test Check",
+                    status="skipped",
+                    summary="Skipped due to upstream audit error.",
+                    duration_ms=1,
+                ),
+            ]
+        }
+
     findings: list[dict[str, Any]] = []
     parsed = state["parsed_lines"]
     added_lines = [p for p in parsed if p["kind"] == "add"]
@@ -324,20 +411,36 @@ def error_and_test_check(state: AgentState) -> dict[str, Any]:
     if state["mode"] == "llm":
         sys_p = (
             "You are a reliability and testing code auditor. Identify unhandled exceptions, missing timeouts, "
-            "race conditions, unbounded loops, and missing unit tests. Avoid cosmetic style nitpicks. "
+            "race conditions, unbounded loops, unvalidated financial inputs, and missing unit tests. Avoid cosmetic style nitpicks. "
             "Return JSON array with keys: type ('error'|'test'|'suggestion'), title, line (int), desc, fix, confidence (0..1)."
         )
         usr_p = f"FILE: {state['filename']}\nDIFF:\n{state['diff']}"
-        llm_res = _call_llm_json(sys_p, usr_p)
-        if llm_res is not None:
+        llm_res, llm_err = _call_llm_json(sys_p, usr_p)
+        if llm_err:
+            elapsed = max(1, int((time.perf_counter() - t0) * 1000))
+            return {
+                "error_message": llm_err,
+                "steps": [
+                    *state["steps"],
+                    PipelineStepTrace(
+                        step="error_and_test_check",
+                        label="Error & Test Check",
+                        status="error",
+                        summary=llm_err,
+                        duration_ms=elapsed,
+                    ),
+                ],
+            }
+        if llm_res:
             findings.extend(llm_res)
+    else:
+        fn_blocks = _extract_python_functions(parsed)
 
-    if not findings:
         for p in added_lines:
             code = p["code"]
             ln = p["line"]
 
-            # Missing timeout on Stripe / external HTTP call
+            # Missing timeout / error handling on Stripe call
             if "stripe.Charge.create" in code and "timeout=" not in code:
                 findings.append(
                     {
@@ -349,6 +452,27 @@ def error_and_test_check(state: AgentState) -> dict[str, Any]:
                         "confidence": 0.93,
                     }
                 )
+
+            # General external HTTP/API calls missing timeout or try/except
+            if (
+                re.search(r"(urllib\.request\.urlopen|requests\.(get|post|put|delete|patch|request)|httpx\.(get|post|put|delete))\s*\(", code)
+                and not code.lstrip().startswith("#")
+            ):
+                enclosing = next((b for b in fn_blocks if any(x["line"] == ln for x in b["lines"])), None)
+                block_text = "\n".join(x["code"] for x in enclosing["lines"]) if enclosing else all_code
+                missing_timeout = "timeout=" not in code
+                missing_try = "try:" not in block_text or "except" not in block_text
+                if missing_timeout or missing_try:
+                    findings.append(
+                        {
+                            "type": "error",
+                            "title": "Missing Error Handling & Timeout on External API Call",
+                            "line": ln,
+                            "desc": "External HTTP request runs without a timeout or try/except around network and JSON parsing failures.",
+                            "fix": "Pass timeout=10 and wrap the network call and JSON decoding in try/except (URLError, TimeoutError, json.JSONDecodeError).",
+                            "confidence": 0.94,
+                        }
+                    )
 
             # Double-spend race condition (MeridianPay)
             if "GetBalance(" in code and any("BeginSerialTx" in d["code"] for d in deleted_lines):
@@ -389,6 +513,31 @@ def error_and_test_check(state: AgentState) -> dict[str, Any]:
                         "confidence": 0.91,
                     }
                 )
+
+        # Unvalidated financial / ledger amount detection
+        for fn in fn_blocks:
+            fn_name = fn["name"].lower()
+            block_text = "\n".join(x["code"] for x in fn["lines"])
+            if any(k in fn_name for k in ("ledger", "payment", "transfer", "deposit", "withdraw", "invoice", "charge")):
+                uses_amount = bool(re.search(r"\bamount\b", block_text))
+                has_validation = bool(
+                    re.search(r"(amount\s*<=|amount\s*<|isinstance\s*\(\s*amount|Decimal\s*\(|ValueError|TypeError|raise\s+)", block_text)
+                )
+                if uses_amount and not has_validation:
+                    amt_ln = next(
+                        (x["line"] for x in fn["lines"] if '"amount"' in x["code"] or "'amount'" in x["code"] or "amount:" in x["code"]),
+                        fn["start_line"],
+                    )
+                    findings.append(
+                        {
+                            "type": "test",
+                            "title": "Unvalidated Ledger Amount & Missing Validation Test",
+                            "line": amt_ln,
+                            "desc": f"Function `{fn['name']}()` records raw user-supplied `amount` without type, NaN/None, or positive-value validation.",
+                            "fix": "Validate `amount` as a finite positive Decimal/float (raise ValueError if <= 0 or non-numeric) and add unit tests.",
+                            "confidence": 0.91,
+                        }
+                    )
 
         # Missing Idempotency Key suggestion on ledger transfer
         if "func Transfer(" in all_code and "idempotency" not in all_code.lower():
@@ -435,7 +584,7 @@ def error_and_test_check(state: AgentState) -> dict[str, Any]:
         step="error_and_test_check",
         label="Error & Test Check",
         status="done",
-        summary=f"Checked exception paths, concurrency, and tests ({len(findings)} items).",
+        summary=f"Checked exception paths, validation, concurrency, and tests ({len(findings)} items).",
         duration_ms=elapsed,
     )
     return {
@@ -447,6 +596,21 @@ def error_and_test_check(state: AgentState) -> dict[str, Any]:
 # --- LangGraph Node 4: Synthesize & Filter (False-Alarm Suppression) ---
 def synthesize_and_filter(state: AgentState) -> dict[str, Any]:
     t0 = time.perf_counter()
+    if state.get("error_message"):
+        return {
+            "final_findings": [],
+            "steps": [
+                *state["steps"],
+                PipelineStepTrace(
+                    step="synthesize_and_filter",
+                    label="Final Synthesis",
+                    status="error",
+                    summary=f"Audit failed: {state['error_message']}",
+                    duration_ms=1,
+                ),
+            ],
+        }
+
     seen: set[tuple[int, str]] = set()
     kept: list[Finding] = []
     dropped = 0
@@ -471,7 +635,6 @@ def synthesize_and_filter(state: AgentState) -> dict[str, Any]:
             )
         )
 
-    # Sort critical security -> error -> test -> suggestion
     order = {"security": 0, "error": 1, "test": 2, "suggestion": 3}
     kept.sort(key=lambda f: (order.get(f.type, 9), f.line))
 
@@ -524,12 +687,16 @@ def run_audit_pipeline(tenant_id: str, diff: str, filename: str | None = None, r
         "final_findings": [],
         "steps": [],
         "mode": mode,
+        "error_message": None,
     }
 
     final_state = AUDIT_GRAPH.invoke(initial_state)
     total_ms = max(1, int((time.perf_counter() - t0) * 1000))
+    err = final_state.get("error_message")
 
     result = AuditResult(
+        status="error" if err else "ok",
+        error_message=err,
         tenant_id=tenant_id,
         filename=final_state["filename"],
         language=final_state["language"],
@@ -548,6 +715,7 @@ def run_audit_pipeline(tenant_id: str, diff: str, filename: str | None = None, r
                 "finding_count": len(result.findings),
                 "latency_ms": result.latency_ms,
                 "mode": result.mode,
+                "status": result.status,
             },
         )
     return result

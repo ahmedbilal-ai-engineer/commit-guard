@@ -17,6 +17,7 @@ from .models import (
     AuditRepoCommitRequest,
     AuditRequest,
     AuditResult,
+    BenchmarkCaseResult,
     BenchmarkRun,
     ConnectedRepo,
     ConnectRepoRequest,
@@ -46,13 +47,13 @@ load_dotenv()
 
 app = FastAPI(
     title="CommitGuard Multi-Tenant Audit API",
-    version="1.1.0",
+    version="1.3.0",
     description="White-label 4-step LangGraph code review engine with strict per-tenant isolation and live SSE pre-commit bridge.",
 )
 
 cors_origins = [
     o.strip()
-    for o in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+    for o in os.getenv("CORS_ORIGINS", "https://commit-guard.vercel.app,http://localhost:3000,http://127.0.0.1:3000").split(",")
     if o.strip()
 ]
 
@@ -65,9 +66,34 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+_CODE_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".java", ".rb", ".rs", ".sql", ".sh")
+
+
+def _github_headers(token: str | None) -> dict[str, str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "CommitGuard-Auditor",
+        "Cache-Control": "no-cache",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _select_code_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Returns all auditable files with text patches (including tests/)."""
+    with_patches = [
+        f for f in files
+        if f.get("patch") and "package-lock.json" not in f.get("filename", "").lower()
+    ]
+    code_files = [
+        f for f in with_patches
+        if f.get("filename", "").lower().endswith(_CODE_EXTS)
+    ]
+    return code_files if code_files else with_patches
+
 
 async def _broadcast_audit_lifecycle(tenant_id: str, diff: str, result: AuditResult) -> None:
-    """Streams an incoming audit live to all open browser tabs subscribed to this tenant."""
     await broadcast_tenant_event(
         tenant_id,
         "audit_started",
@@ -92,6 +118,11 @@ async def _broadcast_audit_lifecycle(tenant_id: str, diff: str, result: AuditRes
     )
 
 
+@app.get("/")
+def root() -> dict[str, str]:
+    return {"service": "CommitGuard Multi-Tenant Audit API", "docs": "/docs", "health": "/health"}
+
+
 @app.get("/health", response_model=HealthResponse)
 def health(x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID")) -> HealthResponse:
     tenant_id = resolve_tenant_id(x_tenant_id)
@@ -106,12 +137,10 @@ def health(x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID")) 
 def get_tenant_config(
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
 ) -> TenantConfigResponse:
-    """Returns ONLY the active tenant's brand config and sample diffs. Never leaks other tenants."""
     tenant_id = resolve_tenant_id(x_tenant_id)
     brand = load_tenant_brand(tenant_id)
     rules_md = load_tenant_rules(tenant_id)
     benchmarks = load_tenant_benchmarks(tenant_id)
-
     headings = [line.lstrip("# ").strip() for line in rules_md.splitlines() if line.startswith("## ")]
 
     return TenantConfigResponse(
@@ -128,7 +157,6 @@ def connect_repo(
     request: Request,
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
 ) -> ConnectedRepo:
-    """Connects a GitHub repository strictly under the active tenant."""
     tenant_id = resolve_tenant_id(x_tenant_id)
     base_url = str(request.base_url).rstrip("/")
     record = save_tenant_repo(
@@ -145,13 +173,9 @@ def connect_repo(
 def get_repos(
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
 ) -> RepoListResponse:
-    """Returns ONLY repositories connected under the active tenant."""
     tenant_id = resolve_tenant_id(x_tenant_id)
     repos = [ConnectedRepo(**r) for r in list_tenant_repos(tenant_id)]
     return RepoListResponse(tenant_id=tenant_id, repos=repos)
-
-
-_CODE_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".java", ".rb", ".rs", ".sql", ".sh")
 
 
 @app.post("/v1/repos/audit-latest", response_model=RepoCommitAuditResponse)
@@ -159,27 +183,26 @@ async def audit_latest_repo_commit(
     payload: AuditRepoCommitRequest,
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
 ) -> RepoCommitAuditResponse:
-    """Fetches the real latest commit diff from GitHub for a connected repo and audits it."""
+    """Fetches the true latest commit on the branch from GitHub (uncached) and audits all code files including tests/."""
     tenant_id = resolve_tenant_id(x_tenant_id)
     canonical_url, full_name = _parse_github_repo(payload.repo_url)
     branch = payload.branch.strip() or "main"
 
     token = get_tenant_repo_token(tenant_id, payload.repo_id) or os.getenv("GITHUB_TOKEN", "").strip()
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "CommitGuard-Auditor",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = _github_headers(token)
 
-    api_url = f"https://api.github.com/repos/{full_name}/commits/{branch}"
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            r = await client.get(api_url, headers=headers)
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            r = await client.get(f"https://api.github.com/repos/{full_name}/commits/{branch}", headers=headers)
             if r.status_code == 404:
                 raise HTTPException(
                     status_code=404,
-                    detail=f"Repository '{full_name}' (branch '{branch}') not found or private. Check the URL or add a GitHub PAT.",
+                    detail=f"Repository '{full_name}' (branch '{branch}') not found or private. Add a GitHub PAT or check the branch name.",
+                )
+            if r.status_code == 403:
+                raise HTTPException(
+                    status_code=429,
+                    detail="GitHub API rate limit exceeded. Add a GitHub PAT in Connect Repo to increase limits.",
                 )
             r.raise_for_status()
             commit_data = r.json()
@@ -188,30 +211,26 @@ async def audit_latest_repo_commit(
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"GitHub API request failed: {exc}") from exc
 
-    files = [f for f in commit_data.get("files", []) if f.get("patch")]
-    if not files:
+    code_files = _select_code_files(commit_data.get("files", []))
+    if not code_files:
         raise HTTPException(status_code=422, detail="Latest commit has no text patch/diff to audit.")
 
-    # Prefer source code files over lockfiles or docs
-    chosen = next(
-        (
-            f
-            for f in files
-            if f["filename"].lower().endswith(_CODE_EXTS)
-            and "package-lock.json" not in f["filename"].lower()
-        ),
-        files[0],
-    )
+    # Audit every code file in the commit; display the file with the most findings (or first code file)
+    best_file = code_files[0]
+    best_audit: AuditResult | None = None
+    for f in code_files:
+        a = run_audit_pipeline(tenant_id=tenant_id, diff=f["patch"], filename=f["filename"])
+        if best_audit is None or len(a.findings) > len(best_audit.findings):
+            best_audit = a
+            best_file = f
 
-    filename = chosen["filename"]
-    diff_text = chosen["patch"]
+    assert best_audit is not None
+    best_audit.source = "github-webhook"
+    best_audit.repo_url = canonical_url
+
     sha = str(commit_data.get("sha", ""))[:7]
     message = str((commit_data.get("commit") or {}).get("message", "")).splitlines()[0]
     author = str(((commit_data.get("commit") or {}).get("author") or {}).get("name", "unknown"))
-
-    audit = run_audit_pipeline(tenant_id=tenant_id, diff=diff_text, filename=filename)
-    audit.source = "github-webhook"
-    audit.repo_url = canonical_url
 
     return RepoCommitAuditResponse(
         tenant_id=tenant_id,
@@ -220,19 +239,14 @@ async def audit_latest_repo_commit(
         commit_sha=sha,
         commit_message=message,
         author=author,
-        files_changed=len(files),
-        diff=diff_text,
-        audit=audit,
+        files_changed=len(code_files),
+        diff=best_file["patch"],
+        audit=best_audit,
     )
 
 
 @app.get("/v1/stream/{tenant_id}")
 async def stream_tenant_events(tenant_id: str, request: Request) -> StreamingResponse:
-    """
-    Server-Sent Events bridge for a specific tenant.
-    Whenever a local pre-commit hook or GitHub webhook audits a diff for this tenant,
-    connected browser tabs receive the diff, pipeline progress, and findings in real time.
-    """
     canonical = resolve_tenant_id(tenant_id)
     queue = subscribe_tenant_stream(canonical)
 
@@ -275,7 +289,6 @@ async def audit_diff(
     result.source = payload.source
     result.repo_url = payload.repo_url
 
-    # Broadcast to open browser tabs when triggered externally (pre-commit / pre-push / webhook)
     if payload.source != "studio":
         await _broadcast_audit_lifecycle(tenant_id, payload.diff, result)
 
@@ -287,7 +300,6 @@ async def audit_diff_stream(
     payload: AuditRequest,
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
 ) -> StreamingResponse:
-    """Server-Sent Events endpoint streaming each of the 4 LangGraph pipeline stages."""
     tenant_id = resolve_tenant_id(x_tenant_id)
     result = run_audit_pipeline(
         tenant_id=tenant_id,
@@ -319,125 +331,167 @@ async def benchmark_connected_repo(
     payload: AuditRepoCommitRequest,
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
 ) -> BenchmarkRun:
-    """Fetches the last 5 real commits from a connected GitHub repo and runs the 4-step audit on each."""
-    from .models import BenchmarkCaseResult
-
+    """Fetches the last 5 real commits from a connected GitHub repo and audits every code file (including tests/)."""
     tenant_id = resolve_tenant_id(x_tenant_id)
-    canonical_url, full_name = _parse_github_repo(payload.repo_url)
+    _, full_name = _parse_github_repo(payload.repo_url)
     branch = payload.branch.strip() or "main"
 
     token = get_tenant_repo_token(tenant_id, payload.repo_id) or os.getenv("GITHUB_TOKEN", "").strip()
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "CommitGuard-Auditor",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = _github_headers(token)
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        list_res = await client.get(
-            f"https://api.github.com/repos/{full_name}/commits",
-            params={"sha": branch, "per_page": 5},
-            headers=headers,
-        )
-        if list_res.status_code == 404:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Repository '{full_name}' (branch '{branch}') not found or private.",
-            )
-        list_res.raise_for_status()
-        commits = list_res.json()
-
-        results: list[BenchmarkCaseResult] = []
-        flagged_count = 0
-        total_latency = 0
-
-        for item in commits[:5]:
-            sha_full = item.get("sha", "")
-            sha_short = sha_full[:7]
-            msg = str((item.get("commit") or {}).get("message", "")).splitlines()[0]
-
-            detail_res = await client.get(
-                f"https://api.github.com/repos/{full_name}/commits/{sha_full}",
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            list_res = await client.get(
+                f"https://api.github.com/repos/{full_name}/commits",
+                params={"sha": branch, "per_page": 5},
                 headers=headers,
             )
-            if detail_res.status_code != 200:
-                continue
-            detail = detail_res.json()
-            files = [f for f in detail.get("files", []) if f.get("patch")]
-            if not files:
-                results.append(
-                    BenchmarkCaseResult(
-                        commit=sha_short,
-                        file="(no text diff)",
-                        known_defect=msg,
-                        target_line=1,
-                        is_real_bug=False,
-                        outcome="Clean Pass",
-                        ok=True,
-                        matched_finding=None,
-                        latency_ms=1,
-                    )
+            if list_res.status_code == 404:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Repository '{full_name}' (branch '{branch}') not found or private.",
                 )
-                continue
+            if list_res.status_code == 403:
+                raise HTTPException(
+                    status_code=429,
+                    detail="GitHub API rate limit exceeded. Add a GitHub PAT in Connect Repo to continue.",
+                )
+            list_res.raise_for_status()
+            commits = list_res.json()
 
-            chosen = next(
-                (
-                    f
-                    for f in files
-                    if f["filename"].lower().endswith(_CODE_EXTS)
-                    and "package-lock.json" not in f["filename"].lower()
-                ),
-                files[0],
-            )
-            audit = run_audit_pipeline(
-                tenant_id=tenant_id,
-                diff=chosen["patch"],
-                filename=chosen["filename"],
-                record=False,
-            )
-            total_latency += audit.latency_ms
-            top_finding = audit.findings[0] if audit.findings else None
-            if top_finding:
-                flagged_count += 1
-                results.append(
-                    BenchmarkCaseResult(
-                        commit=sha_short,
-                        file=chosen["filename"],
-                        known_defect=f"{top_finding.title} ({msg[:48]})",
-                        target_line=top_finding.line,
-                        is_real_bug=True,
-                        outcome="Caught",
-                        ok=True,
-                        matched_finding=top_finding.title,
-                        latency_ms=audit.latency_ms,
-                    )
+            results: list[BenchmarkCaseResult] = []
+            total_issues_flagged = 0
+            total_latency = 0
+
+            for item in commits[:5]:
+                sha_full = item.get("sha", "")
+                sha_short = sha_full[:7]
+                msg = str((item.get("commit") or {}).get("message", "")).splitlines()[0]
+
+                detail_res = await client.get(
+                    f"https://api.github.com/repos/{full_name}/commits/{sha_full}",
+                    headers=headers,
                 )
-            else:
-                results.append(
-                    BenchmarkCaseResult(
-                        commit=sha_short,
-                        file=chosen["filename"],
-                        known_defect=msg[:72] or "Clean commit",
-                        target_line=1,
-                        is_real_bug=False,
-                        outcome="Clean Pass",
-                        ok=True,
-                        matched_finding=None,
-                        latency_ms=audit.latency_ms,
+                if detail_res.status_code != 200:
+                    err_msg = f"GitHub API HTTP {detail_res.status_code} fetching commit {sha_short}"
+                    results.append(
+                        BenchmarkCaseResult(
+                            commit=sha_short,
+                            file="(fetch failed)",
+                            known_defect=msg or sha_short,
+                            target_line=None,
+                            is_real_bug=False,
+                            outcome="Audit Error",
+                            ok=False,
+                            error_message=err_msg,
+                            latency_ms=0,
+                        )
                     )
-                )
+                    continue
+
+                detail = detail_res.json()
+                code_files = _select_code_files(detail.get("files", []))
+                if not code_files:
+                    results.append(
+                        BenchmarkCaseResult(
+                            commit=sha_short,
+                            file="(no code diff)",
+                            known_defect=msg or "No code patch",
+                            target_line=None,
+                            is_real_bug=False,
+                            outcome="Skipped",
+                            ok=True,
+                            latency_ms=0,
+                        )
+                    )
+                    continue
+
+                all_findings = []
+                primary_file = code_files[0]["filename"]
+                commit_latency = 0
+                commit_error: str | None = None
+
+                for f in code_files:
+                    audit = run_audit_pipeline(
+                        tenant_id=tenant_id,
+                        diff=f["patch"],
+                        filename=f["filename"],
+                        record=False,
+                    )
+                    commit_latency += audit.latency_ms
+                    if audit.status == "error":
+                        commit_error = audit.error_message
+                        break
+                    if audit.findings:
+                        if not all_findings:
+                            primary_file = f["filename"]
+                        all_findings.extend(audit.findings)
+
+                total_latency += commit_latency
+
+                if commit_error:
+                    results.append(
+                        BenchmarkCaseResult(
+                            commit=sha_short,
+                            file=primary_file,
+                            known_defect=msg[:80],
+                            target_line=None,
+                            is_real_bug=False,
+                            outcome="Audit Error",
+                            ok=False,
+                            error_message=commit_error,
+                            latency_ms=commit_latency,
+                        )
+                    )
+                elif all_findings:
+                    total_issues_flagged += len(all_findings)
+                    top = all_findings[0]
+                    results.append(
+                        BenchmarkCaseResult(
+                            commit=sha_short,
+                            file=primary_file,
+                            known_defect=msg[:80],
+                            target_line=top.line,
+                            is_real_bug=True,
+                            outcome="Flagged",
+                            ok=True,
+                            matched_finding=f"{top.title} (+{len(all_findings) - 1} more)" if len(all_findings) > 1 else top.title,
+                            finding_count=len(all_findings),
+                            latency_ms=commit_latency,
+                        )
+                    )
+                else:
+                    results.append(
+                        BenchmarkCaseResult(
+                            commit=sha_short,
+                            file=primary_file,
+                            known_defect=msg[:80] or "Clean commit",
+                            target_line=None,
+                            is_real_bug=False,
+                            outcome="Clean Pass",
+                            ok=True,
+                            matched_finding=None,
+                            finding_count=0,
+                            latency_ms=commit_latency,
+                        )
+                    )
+    except HTTPException:
+        raise
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"GitHub API request failed: {exc}") from exc
 
     avg_lat = round(total_latency / len(results)) if results else 0
     return BenchmarkRun(
+        mode="live-repo",
         tenant_id=tenant_id,
         suite_name=f"{full_name} ({branch}) — Live Commit History",
         total_cases=len(results),
-        total_known_bugs=flagged_count,
-        actual_bugs_caught=flagged_count,
+        total_known_bugs=0,
+        actual_bugs_caught=total_issues_flagged,
+        issues_flagged=total_issues_flagged,
         false_alarms_raised=0,
-        precision=100.0,
-        recall=100.0,
+        precision=None,
+        recall=None,
         avg_latency_ms=avg_lat,
         results=results,
     )
@@ -457,11 +511,6 @@ async def github_pr_webhook(
     tenant_id_query: str | None = None,
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
 ) -> GitHubWebhookResponse:
-    """
-    Receives GitHub pull_request or push webhook events, fetches the diff via GitHub API,
-    runs the 4-step LangGraph audit, broadcasts live to the tenant's browser tab,
-    and prepares structured inline PR comments.
-    """
     raw_tenant = x_tenant_id or request.query_params.get("tenant_id") or tenant_id_query
     tenant_id = resolve_tenant_id(raw_tenant)
     body = await request.json()
@@ -522,8 +571,8 @@ async def github_pr_webhook(
         tenant_id=tenant_id,
         repository=repo_full_name,
         pull_request=pr_number,
-        status="audited",
+        status="audited" if audit.status == "ok" else "error",
         comments_prepared=len(comments),
         comments=comments,
-        audit_summary=audit.intent_summary,
+        audit_summary=audit.error_message or audit.intent_summary,
     )
