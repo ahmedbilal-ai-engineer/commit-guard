@@ -143,10 +143,10 @@ def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str,
     global _CACHED_GEMINI_MODEL
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
     openai_key = os.getenv("OPENAI_API_KEY", "").strip().strip('"').strip("'")
-    model = os.getenv("LLM_MODEL", "gemini-3.8-flash").strip()
+    model = os.getenv("LLM_MODEL", "gemini-2.5-flash").strip()
 
     if gemini_key:
-        seed = [m for m in (_CACHED_GEMINI_MODEL, model, "gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash-latest") if m]
+        seed = [m for m in (_CACHED_GEMINI_MODEL, model, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest") if m]
         candidates: list[str] = list(dict.fromkeys(seed))
         last_err = "Unknown Gemini error"
         discovered_tried = False
@@ -155,15 +155,21 @@ def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str,
             m = candidates[idx]
             idx += 1
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
+            gen_config: dict[str, Any] = {
+                "responseMimeType": "application/json",
+                "temperature": 0.1,
+                "maxOutputTokens": 2048,
+                "thinkingConfig": {"thinkingBudget": 0},
+            }
             payload = {
                 "contents": [{"parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}],
-                "generationConfig": {
-                    "responseMimeType": "application/json",
-                    "temperature": 0.1,
-                },
+                "generationConfig": gen_config,
             }
             try:
-                resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=25.0)
+                resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=45.0)
+                if resp.status_code == 400 and "thinkingConfig" in resp.text:
+                    gen_config.pop("thinkingConfig", None)
+                    resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=45.0)
                 if resp.status_code in (404, 503):
                     last_err = f"Gemini ({m}) HTTP {resp.status_code}: {resp.text[:240]}"
                     if idx == len(candidates) and not discovered_tried:
