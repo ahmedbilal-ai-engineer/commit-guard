@@ -10,6 +10,7 @@ import {
   getTenantStreamUrl,
   runAuditApi,
   runBenchmarkApi,
+  runRepoBenchmarkApi,
   type AuditResult,
   type BenchmarkCaseResult,
   type ConnectedRepo,
@@ -75,6 +76,8 @@ export default function CommitGuardWorkspace() {
     recall: 0,
   });
   const [benchRunning, setBenchRunning] = useState(false);
+  const [benchMode, setBenchMode] = useState<"tenant" | "repo">("tenant");
+  const [benchError, setBenchError] = useState<string | null>(null);
 
   // Load connected repositories for active tenant
   useEffect(() => {
@@ -264,19 +267,29 @@ export default function CommitGuardWorkspace() {
     }
   };
 
-  const handleRunBenchmark = async () => {
+  const handleRunBenchmark = async (overrideMode?: "tenant" | "repo") => {
+    const mode = overrideMode || (activeRepo && benchMode === "repo" ? "repo" : "tenant");
     setBenchRunning(true);
-    const { data } = await runBenchmarkApi();
-    setBenchRows(data.results);
-    setBenchMetrics({
-      caught: data.actual_bugs_caught,
-      falseAlarms: data.false_alarms_raised,
-      precision: data.precision,
-      recall: data.recall,
-    });
-    setBenchHasRun(true);
-    setBenchRunKey((k) => k + 1);
-    setBenchRunning(false);
+    setBenchError(null);
+    try {
+      const { data } =
+        mode === "repo" && activeRepo
+          ? await runRepoBenchmarkApi(activeRepo)
+          : await runBenchmarkApi();
+      setBenchRows(data.results);
+      setBenchMetrics({
+        caught: data.actual_bugs_caught,
+        falseAlarms: data.false_alarms_raised,
+        precision: data.precision,
+        recall: data.recall,
+      });
+      setBenchHasRun(true);
+      setBenchRunKey((k) => k + 1);
+    } catch (err) {
+      setBenchError(err instanceof Error ? err.message : "Evaluation failed.");
+    } finally {
+      setBenchRunning(false);
+    }
   };
 
   return (
@@ -635,17 +648,65 @@ export default function CommitGuardWorkspace() {
               <h2 className="font-display text-2xl md:text-[1.75rem] font-bold tracking-tight m-0 mb-1">
                 Real-World Bug Benchmark Lab
               </h2>
-              <p className="text-textMuted text-sm m-0">{brand.benchmark_subtitle}</p>
+              <p className="text-textMuted text-sm m-0">
+                {benchMode === "repo" && activeRepo
+                  ? `Live commit history audit for ${activeRepo.full_name} (${activeRepo.branch}) — last 5 real commits.`
+                  : brand.benchmark_subtitle}
+              </p>
             </div>
-            <button
-              type="button"
-              disabled={benchRunning}
-              onClick={() => void handleRunBenchmark()}
-              className="chamfer-md font-mono text-xs font-semibold uppercase tracking-wider px-6 py-3 bg-accent text-accentInk border border-accent cursor-pointer disabled:opacity-60"
-            >
-              {benchRunning ? "Evaluating..." : "Run Evaluation Suite"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {activeRepo && (
+                <div className="flex border border-borderSubtle bg-surface">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBenchMode("repo");
+                      void handleRunBenchmark("repo");
+                    }}
+                    className={`font-mono text-xs px-3 py-2.5 border-none cursor-pointer ${
+                      benchMode === "repo"
+                        ? "bg-subtle text-textPrimary font-semibold"
+                        : "bg-transparent text-textMuted"
+                    }`}
+                  >
+                    Repo: {activeRepo.full_name.split("/")[1]}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBenchMode("tenant");
+                      void handleRunBenchmark("tenant");
+                    }}
+                    className={`font-mono text-xs px-3 py-2.5 border-none border-l border-borderSubtle cursor-pointer ${
+                      benchMode === "tenant"
+                        ? "bg-subtle text-textPrimary font-semibold"
+                        : "bg-transparent text-textMuted"
+                    }`}
+                  >
+                    Ground-Truth Suite
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                disabled={benchRunning}
+                onClick={() => void handleRunBenchmark()}
+                className="chamfer-md font-mono text-xs font-semibold uppercase tracking-wider px-6 py-3 bg-accent text-accentInk border border-accent cursor-pointer disabled:opacity-60"
+              >
+                {benchRunning
+                  ? "Evaluating..."
+                  : benchMode === "repo" && activeRepo
+                  ? "Audit Last 5 Commits"
+                  : "Run Evaluation Suite"}
+              </button>
+            </div>
           </div>
+
+          {benchError && (
+            <div className="mb-4 px-3.5 py-2 bg-surface border border-danger font-mono text-xs text-danger">
+              {benchError}
+            </div>
+          )}
 
           <BenchmarkTable
             caught={benchMetrics.caught}
@@ -666,10 +727,14 @@ export default function CommitGuardWorkspace() {
         brand={brand}
         repos={repos}
         activeRepo={activeRepo}
-        onSelectRepo={(repo) => setActiveRepo(repo)}
+        onSelectRepo={(repo) => {
+          setActiveRepo(repo);
+          setBenchMode("repo");
+        }}
         onRepoConnected={(repo) => {
           setRepos((prev) => [repo, ...prev.filter((r) => r.full_name !== repo.full_name)]);
           setActiveRepo(repo);
+          setBenchMode("repo");
         }}
         onClose={() => setRepoModalOpen(false)}
       />
