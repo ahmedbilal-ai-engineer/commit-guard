@@ -155,15 +155,16 @@ def _call_llm_json(system_prompt: str, user_prompt: str) -> tuple[list[dict[str,
                 "responseMimeType": "application/json",
                 "temperature": 0.1,
                 "maxOutputTokens": 2048,
-                "thinkingConfig": {"thinkingBudget": 0},
             }
+            if "2.5-flash" in m and "lite" not in m:
+                gen_config["thinkingConfig"] = {"thinkingBudget": 0}
             payload = {
                 "contents": [{"parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}],
                 "generationConfig": gen_config,
             }
             try:
                 resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=15.0)
-                if resp.status_code == 400 and ("thinking" in resp.text.lower() or "budget" in resp.text.lower()):
+                if resp.status_code == 400 and "thinkingConfig" in gen_config:
                     gen_config.pop("thinkingConfig", None)
                     resp = httpx.post(url, params={"key": gemini_key}, json=payload, timeout=15.0)
                 if resp.status_code in (404, 429, 503):
